@@ -950,6 +950,29 @@ export function assignChokes(board: Board, checks: NetCheck[]): NetCheck[] {
   });
 }
 
+/** The stored checks without one net. A choke that no longer joins two remaining nets is dropped, and the scores are worked out again. */
+export function dropCheck(checks: NetCheck[], net: string): NetCheck[] {
+  const rest = checks.filter((c) => !sameNet(c.net, net));
+  const kept = new Set(rest.map((c) => c.net));
+  return rest.map((c) => {
+    const mine = c.chokes
+      .map((k) => ({ ...k, nets: k.nets.filter((n) => kept.has(n)), severity: k.nets.filter((n) => kept.has(n)).reduce((s, n) => s + (rest.find((r) => r.net === n)?.w ?? 0), 0) }))
+      .filter((k) => k.nets.length >= 2 && k.nets.includes(c.net));
+    const terms = c.terms.filter((t) => t.kind !== 'choke');
+    for (const k of mine) {
+      terms.push({
+        kind: 'choke',
+        coef: 0.2,
+        text: `Shares a narrow spot with ${k.nets.filter((n) => n !== c.net).join(', ')}`,
+        fix: 'separate these returns or widen the copper',
+        at: k.at,
+        grade: 'note',
+      });
+    }
+    return finish({ ...c, chokes: mine, terms });
+  });
+}
+
 /** A stored check after the user changes the edge class or the drive type. The path is not re-solved. */
 export function withProps(check: NetCheck, patch: { edge?: EdgeClass; drive?: DriveType }): NetCheck {
   const edge = patch.edge ?? check.edge;

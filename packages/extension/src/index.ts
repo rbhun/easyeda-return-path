@@ -3,14 +3,14 @@
  * `headerMenus[*].menuItems[*].registerFn` in extension.json.
  * API guide: https://prodocs.easyeda.com/en/api/guide/
  */
-import { analyzeNetSteps, assignChokes, buildDcSetup, checkReturn, classifySignal, CLOCK_KIND, formatHz, GENERIC, guessDrive, guessDrivers, guessEdge, guessRailGroup, hfApplicability, hfCandidates, netInfo, railInfo, reportLines, signalKindForProtocol, solveDcSteps, summariseSignal, traceStreamlines, uniqueNets, viewOf, withNet, withProps, worseEnd, DRAWN_STREAMS, FOCUS_STREAMS, focusInput, guessRails, padsOf, railLabel, railNetsOf, resolveDcInput, resolveNet, sameNet, type Board, type BoardInfo, type CheckView, type DcSetupInput, type Finding, type NetCheck, type NetInfo, type Pad, type SignalKind, type Tick } from '@returnpath/core';
+import { analyzeNetSteps, assignChokes, buildDcSetup, checkReturn, classifySignal, CLOCK_KIND, dropCheck, formatHz, GENERIC, guessDrive, guessDrivers, guessEdge, guessRailGroup, hfApplicability, hfCandidates, netInfo, railInfo, reportLines, signalKindForProtocol, solveDcSteps, summariseSignal, traceStreamlines, uniqueNets, viewOf, withNet, withProps, worseEnd, DRAWN_STREAMS, FOCUS_STREAMS, focusInput, guessRails, padsOf, railLabel, railNetsOf, resolveDcInput, resolveNet, sameNet, type Board, type BoardInfo, type CheckView, type DcSetupInput, type Finding, type NetCheck, type NetInfo, type Pad, type SignalKind, type Tick } from '@returnpath/core';
 import extensionConfig from '../extension.json' with { type: 'json' };
 import { boardInfo } from './board-info';
 import { initPublicBus, type ParsedDcRequest, type ParsedHfRequest, type PublicDcResult, type PublicHfResult, type PublicRunExecutor } from './bus';
 import { carriesCurrent, drawDc } from './dc-overlay';
 import { addPinNames, readBoard, selectedNet, selectedPart, type SelectedPart } from './eda-board';
-import { clearOverlay, drawAnalysis, leftoverOverlay, overlayState, replaceCheckMarkers, toggleOverlay } from './overlay';
-import { autoOpenPanel, forwardCheckRedraw, forwardOverlayCommand, initPanel, panelReady, openPanel, publishState, releaseOverlay, report, shareLastRun, sharedLastRun } from './panel';
+import { clearOverlay, drawAnalysis, leftoverOverlay, overlayNet, overlayState, replaceCheckMarkers, toggleOverlay } from './overlay';
+import { autoOpenPanel, clearReport, forwardCheckRedraw, forwardDropTrace, forwardOverlayCommand, initPanel, panelReady, openPanel, publishState, releaseOverlay, report, shareLastRun, sharedLastRun } from './panel';
 import { beginRun, boardSizes, cancelRunning, checkpoint, chosenRunFolder, endRun, guarded, log, logFileProblem, logFilePath, logStartup, readStored, recordResult, runFolderStatus, runSteps, savedLog, saveLogAs, setRunFolder as storeRunFolder, timed, toast, unwrittenRun, writeStored, writeUnwrittenRun } from './runner';
 import { getServiceStatus, registerRcpServices, RCP_TOPICS } from './rcp/service';
 import type { RcpHost } from './rcp/types';
@@ -261,8 +261,25 @@ async function hfFor(net: string, ask: Ask, opts: { drivers?: string[]; hz?: num
 }
 
 const CHECKS_KEY = 'hfReturnChecks';
-/** The analysis text under the score, kept so a rescore does not drop it. */
+/** The analysis text under the score, kept so a rescore does not drop it, and the net it describes. */
 let lastDetail: string[] = [];
+let lastDetailNet: string | undefined;
+
+const checkLegend = () => t('Check marks: yellow hatch is a noted loop, red a flagged loop, magenta a stretch left outside ±h. White ticks and circles are minor cuts, return vias, the driver closure and choke points.');
+
+/** Shows the stored checks in the panel, or clears it when none remain. The long text stays only for the net it describes. */
+async function publishChecks(checks: NetCheck[]): Promise<void> {
+	if (!checks.length) {
+		clearReport();
+		return;
+	}
+	const view = viewOf(checks);
+	const focus = checks.find(c => sameNet(c.net, lastDetailNet)) ?? [...checks].sort((a, b) => a.score - b.score)[0];
+	const lines = [view.header, ...reportLines(focus)];
+	if (lastDetail.length && sameNet(focus.net, lastDetailNet))
+		lines.push(checkLegend(), ...lastDetail);
+	await report(t('Return path'), lines, { open: false, toast: false, score: view });
+}
 
 function readChecks(): NetCheck[] {
 	try {
@@ -349,10 +366,11 @@ async function executeHfAnalysis(
 		...board.warnings.map(w => `warning: ${w}`),
 	].filter(Boolean);
 	lastDetail = detail;
+	lastDetailNet = net;
 	const lines = [
 		score.header,
 		...reportLines(mine),
-		t('Check marks: yellow hatch is a noted loop, red a flagged loop, magenta a stretch left outside ±h. White ticks and circles are minor cuts, return vias, the driver closure and choke points.'),
+		checkLegend(),
 		...detail,
 	];
 	recordResult('report', lines);
@@ -716,9 +734,15 @@ export async function clearReturnPath(): Promise<void> {
 	ensureInitialized();
 	await panelReady();
 	forwardOverlayCommand('clear');
-	await guarded(t('Return path'), clearOverlay);
+	await guarded(t('Return path'), async () => {
+		await clearOverlay();
+		await writeChecks([]);
+		lastDetail = [];
+		lastDetailNet = undefined;
+		log('cleared every saved result and the trace');
+	});
 	releaseOverlay();
-	publishState();
+	clearReport();
 }
 
 /** Analyses open the panel, so their result lands there, unless the user closed it. */
@@ -943,6 +967,21 @@ const panelHost = {
 		const check = readChecks().find(c => sameNet(c.net, net));
 		if (check)
 			await replaceCheckMarkers(check);
+	},
+	deleteCheck: async (net: string) => {
+		const checks = readChecks();
+		if (!checks.some(c => sameNet(c.net, net)))
+			return;
+		const next = dropCheck(checks, net);
+		await writeChecks(next);
+		if (sameNet(lastDetailNet, net)) {
+			lastDetail = [];
+			lastDetailNet = undefined;
+		}
+		if (!forwardDropTrace(net) && sameNet(overlayNet(), net))
+			await clearOverlay();
+		log(`removed the result for ${net}${next.length ? `; ${next.length} kept` : ''}`);
+		await publishChecks(next);
 	},
 	run: async (cmd: 'hf' | 'dc' | 'trace' | 'rerun' | 'toggle' | 'clear' | 'cancel') => {
 		const actions = { hf: showReturnPath, dc: showDcReturn, trace: showForSelectedTrace, rerun: rerunForSelection, toggle: toggleReturnPath, clear: clearReturnPath, cancel: async () => cancelAnalysis() };

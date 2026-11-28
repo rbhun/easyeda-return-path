@@ -82,11 +82,14 @@
 				border-radius: 6px;
 				background: var(--panel);
 			}
+			.netbar { display: flex; align-items: center; gap: 4px; }
 			.nethead {
 				display: flex;
 				justify-content: space-between;
 				gap: 8px;
-				width: 100%;
+				flex: 1 1 auto;
+				width: auto;
+				min-width: 0;
 				padding: 0;
 				border: 0;
 				background: transparent;
@@ -95,6 +98,17 @@
 				text-align: left;
 				cursor: pointer;
 			}
+			.del {
+				flex: 0 0 22px;
+				width: 22px;
+				min-width: 22px;
+				height: 22px;
+				padding: 0;
+				border-radius: 4px;
+				color: var(--muted);
+				line-height: 1;
+			}
+			.del:hover:not(:disabled) { color: #ff6b6b; border-color: #ff6b6b; }
 			.meta { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; margin-top: 4px; color: var(--muted); }
 			.meta select { width: auto; }
 			.find { margin: 2px 0 0; padding: 0; border: 0; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
@@ -151,7 +165,7 @@
 		<h2>Overlay</h2>
 		<div class="row">
 			<button id="toggle">Hide</button>
-			<button id="clear" title="Removes every Return Path marker on the board, also ones left by an earlier session or version">Clear</button>
+			<button id="clear" title="Removes every saved result and every Return Path marker on the board, also ones left by an earlier session or version">Clear</button>
 		</div>
 
 		<h2>Lines: show, colour, width</h2>
@@ -230,7 +244,7 @@
 					$('clear').disabled = !!s.busy;
 					$('lastRun').textContent = s.lastRun ? 'Last: ' + s.lastRun : '';
 
-					drawScore(s.result && s.result.score);
+					drawScore(s.result && s.result.score, !!s.busy);
 					var pre = $('result');
 					pre.textContent = '';
 					if (s.result) {
@@ -329,7 +343,7 @@
 					return b;
 				}
 
-				function drawScore(score) {
+				function drawScore(score, busy) {
 					var box = $('score');
 					box.textContent = '';
 					if (!score || !score.rows) return;
@@ -390,7 +404,18 @@
 						});
 						body.hidden = !open;
 						btn.onclick = function () { body.hidden = !body.hidden; };
-						card.appendChild(btn);
+						var del = document.createElement('button');
+						del.className = 'del';
+						del.textContent = '\u00d7';
+						del.title = 'Delete this result';
+						del.setAttribute('aria-label', 'Delete ' + row.net);
+						del.disabled = busy;
+						del.onclick = function () { send({ cmd: 'deleteCheck', net: row.net }); };
+						var bar = document.createElement('div');
+						bar.className = 'netbar';
+						bar.appendChild(btn);
+						bar.appendChild(del);
+						card.appendChild(bar);
 						card.appendChild(body);
 						box.appendChild(card);
 					});

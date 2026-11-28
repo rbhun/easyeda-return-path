@@ -11,9 +11,9 @@
 // result and overlay change is also pushed to a mailbox topic, where the bus keeps it until it is
 // pulled. The panel's page pulls the mailbox and hands each snapshot to the panel's owner, which takes
 // over the result, the last run and the overlay drawing.
-import type { CheckView } from '@returnpath/core';
+import { sameNet, type CheckView } from '@returnpath/core';
 import extensionConfig from '../extension.json' with { type: 'json' };
-import { adoptOverlay, forgetOverlay, leftoverOverlay, overlayGroups, overlayState, restyleOverlay, zoomTo, type MarkerGroup } from './overlay';
+import { adoptOverlay, clearOverlay, forgetOverlay, leftoverOverlay, overlayGroups, overlayNet, overlayState, restyleOverlay, zoomTo, type MarkerGroup } from './overlay';
 import { after, log, toast } from './runner';
 import { currentStyle, DEFAULT_STYLE, INNER_CYCLE, PALETTE, ROLE_LABELS, ROLE_USE, ROLES, saveStyle, setSharedStyle, type Role, type RoleStyle } from './style';
 import { t } from './i18n';
@@ -39,6 +39,8 @@ export type PanelCommand = { to?: string } & (
 	| { cmd: 'zoom'; at: { x: number; y: number } }
 	| { cmd: 'netprop'; net: string; edge?: 'fast' | 'normal' | 'slow'; drive?: 'push-pull' | 'open-drain' }
 	| { cmd: 'redrawCheck'; net: string }
+	| { cmd: 'deleteCheck'; net: string }
+	| { cmd: 'dropTrace'; net: string }
 );
 
 export interface PanelHost {
@@ -52,6 +54,8 @@ export interface PanelHost {
 	setNetProp?: (m: { net: string; edge?: 'fast' | 'normal' | 'slow'; drive?: 'push-pull' | 'open-drain' }) => Promise<void>;
 	/** Redraws the check marks of the net on this instance's overlay. */
 	redrawNet?: (net: string) => Promise<void>;
+	/** Drops one stored result, and its trace when that net is the one drawn. */
+	deleteCheck?: (net: string) => Promise<void>;
 }
 
 interface Shared {
@@ -302,7 +306,7 @@ function handler(m: PanelCommand): string | undefined {
 	if (shared.panelOwner !== me)
 		return undefined;
 	// Clear stays here: removing the markers works from any instance, and the owner may be gone.
-	if ((m.cmd === 'toggle' || m.cmd === 'restyle' || m.cmd === 'zoom' || m.cmd === 'redrawCheck') && shared.overlayOwner)
+	if ((m.cmd === 'toggle' || m.cmd === 'restyle' || m.cmd === 'zoom' || m.cmd === 'redrawCheck' || m.cmd === 'dropTrace') && shared.overlayOwner)
 		return shared.overlayOwner;
 	if (m.cmd === 'cancel' && shared.busyOwner)
 		return shared.busyOwner;
@@ -357,12 +361,24 @@ async function onCommand(m: PanelCommand): Promise<void> {
 		await host?.redrawNet?.(m.net);
 		return;
 	}
+	if (m.cmd === 'dropTrace') {
+		if (sameNet(overlayNet(), m.net)) {
+			await clearOverlay();
+			publishState();
+		}
+		return;
+	}
 	if (shared.busy && m.cmd !== 'cancel') {
 		toast(t('Busy: ${1}', shared.busy));
 		return;
 	}
 	if (m.cmd === 'netprop') {
 		await host?.setNetProp?.(m);
+		publishState();
+		return;
+	}
+	if (m.cmd === 'deleteCheck') {
+		await host?.deleteCheck?.(m.net);
 		publishState();
 		return;
 	}
@@ -404,6 +420,14 @@ function expireBusy(owner: string): void {
 
 /** Hands Hide/Show or Clear from a menu to the instance that drew the overlay; false when this one holds it or none does. */
 /** Asks the instance that drew the overlay to redraw one net's check marks. False when this instance holds the overlay. */
+/** Asks the instance that drew the overlay to remove it when it is this net's trace. False when this instance holds the overlay. */
+export function forwardDropTrace(net: string): boolean {
+	if (overlayState() !== 'none' || !shared.overlayOwner || shared.overlayOwner === me || !subscribed)
+		return false;
+	publish(TOPIC_COMMAND, { cmd: 'dropTrace', net, to: shared.overlayOwner });
+	return true;
+}
+
 export function forwardCheckRedraw(net: string): boolean {
 	if (overlayState() !== 'none' || !shared.overlayOwner || shared.overlayOwner === me || !subscribed)
 		return false;
@@ -548,6 +572,13 @@ export async function panelIsOpen(): Promise<boolean> {
 	catch {
 		return false;
 	}
+}
+
+/** Clears the result in the panel, so no score cards and no text remain. */
+export function clearReport(): void {
+	share({ result: undefined });
+	publishState();
+	pushSnapshot();
 }
 
 /** Shows a result in the panel, opening it unless the user closed it (or opts.open is false); there is no result dialog. */

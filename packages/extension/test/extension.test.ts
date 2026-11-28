@@ -218,6 +218,50 @@ test('panel: an HF run shows its result and driver there, and the driver legs fo
 	await new Promise(r => setTimeout(r, 50));
 });
 
+test('each result can be deleted, and Clear removes every result and the trace', async () => {
+	const mock = createMockEda(board, 'CLK', [], d => d.dflt, { storage: new Map() });
+	(globalThis as Record<string, unknown>).eda = mock.eda;
+	await ext.showPanel();
+	mock.panelSend({ cmd: 'hello' });
+	const states = () => mock.published.filter(p => p.topic === 'returnpath.panel.state').map(p => p.message);
+	const checks = () => JSON.parse(String(mock.storage.get('hfReturnChecks') ?? '[]')) as { net: string; chokes: { nets: string[] }[]; terms: { kind: string; text?: string }[] }[];
+	const wait = async (done: () => boolean) => {
+		for (let i = 0; i < 400 && !done(); i++)
+			await new Promise(r => setTimeout(r, 25));
+	};
+	mock.panelSend({ cmd: 'hf' });
+	await wait(() => checks().some(c => c.net === 'CLK') && mock.markers.length > 0 && !states().at(-1)?.busy);
+	assert.equal(checks().length, 1);
+	const clk = checks()[0];
+	const at = { x: 1, y: 1 };
+	const choke = { at, nets: ['CLK', 'OTHER'], severity: 2, width: 0.2 };
+	const term = { kind: 'choke', coef: 0.2, text: 'Shares a narrow spot with OTHER', fix: 'widen the copper', at, grade: 'note' };
+	mock.storage.set('hfReturnChecks', JSON.stringify([
+		{ ...clk, chokes: [choke], terms: [...clk.terms, term] },
+		{ ...clk, net: 'OTHER', chokes: [choke], terms: [...clk.terms, { ...term, text: 'Shares a narrow spot with CLK' }] },
+	]));
+	const drawn = mock.markers.length;
+	mock.panelSend({ cmd: 'deleteCheck', net: 'OTHER' });
+	await wait(() => checks().length === 1 && states().at(-1)?.result?.score?.rows?.length === 1);
+	assert.deepEqual(checks().map(c => c.net), ['CLK']);
+	assert.equal(checks()[0].chokes.length, 0, 'the choke that only joined the deleted net is gone');
+	assert.equal(mock.markers.length, drawn, 'the trace of the net still listed stays');
+	assert.deepEqual(states().at(-1).result.score.rows.map((r: { net: string }) => r.net), ['CLK']);
+
+	mock.panelSend({ cmd: 'deleteCheck', net: 'CLK' });
+	await wait(() => checks().length === 0 && mock.markers.length === 0);
+	assert.equal(states().at(-1).result, undefined, 'no results left, so the panel text goes too');
+	assert.equal(mock.markers.length, 0, 'deleting the net on the canvas removes its trace');
+
+	mock.panelSend({ cmd: 'hf' });
+	await wait(() => checks().length === 1 && mock.markers.length > 0 && !states().at(-1)?.busy);
+	mock.panelSend({ cmd: 'clear' });
+	await wait(() => checks().length === 0 && mock.markers.length === 0 && !states().at(-1)?.busy);
+	assert.equal(checks().length, 0);
+	assert.equal(mock.markers.length, 0, 'Clear removes the trace');
+	assert.equal(states().at(-1).result, undefined, 'Clear removes every result');
+});
+
 test('every text the extension translates has an entry in each locale, so EasyEDA fills its ${n} placeholders', async () => {
 	const { readFileSync, readdirSync } = await import('node:fs');
 	const dir = new URL('../src/', import.meta.url);
