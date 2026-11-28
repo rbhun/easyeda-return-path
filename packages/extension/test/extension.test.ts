@@ -279,8 +279,8 @@ test('net names in another letter case are the same net, as in EasyEDA: the sele
 	assert.match(mock.messages[0], /^Return paths: \d+\/100 — (Good|Fair|Needs work)\./);
 	assert.match(mock.messages[0], /^CLK: 11 finding\(s\)/m);
 	assert.deepEqual(mock.messages[0].split('\n').filter(l => l.startsWith('[')), expected);
-	assert.match(mock.messages[0], /warning: Nets CLK and clk differ only in letter case; EasyEDA takes them as one net, analysed as CLK\./);
-	assert.match(mock.messages[0], /warning: Nets GND and gnd differ only in letter case/);
+	assert.match(mock.messages[0], /warning: Net hygiene: nets CLK and clk differ only in case; probably merged by EasyEDA, rename for clarity\./);
+	assert.match(mock.messages[0], /warning: Net hygiene: nets GND and gnd differ only in case; probably merged by EasyEDA, rename for clarity\./);
 });
 
 test('the driver picked in the dialog is kept for Rerun Last Analysis', async () => {

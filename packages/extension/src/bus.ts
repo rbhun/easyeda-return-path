@@ -40,6 +40,8 @@ export interface PublicRunRequest {
 	net?: string;
 	speed?: number | string;
 	speedHz?: number;
+	/** Internal provenance marker when speedHz comes from fallback config rather than an explicit per-call override. */
+	speedSource?: 'explicit' | 'config';
 	drivers?: string | string[];
 	source?: string;
 	rail?: string;
@@ -62,6 +64,9 @@ export interface PublicHfResult {
 		criticalMm: number;
 		lengthMm: number;
 		transmissionLine: boolean;
+		/** True when speed was assumed from the net name rather than given explicitly, in BoardInfo, or in config. */
+		assumed?: boolean;
+		speedSource?: 'explicit' | 'boardInfo' | 'config' | 'assumed';
 	};
 	stats: AnalysisStats;
 	forwardLayers: string[];
@@ -120,6 +125,7 @@ export interface PublicRunResult {
 export interface ParsedHfRequest {
 	net: string;
 	hz?: number;
+	hzSource?: 'explicit' | 'config';
 	drivers?: string[];
 	draw: boolean;
 	timeoutMs?: number;
@@ -154,9 +160,12 @@ type PublicBusApi = {
 
 type ClaimMessage = { key: string; from: string };
 
+type CancellableTask = { cancel?: () => void };
+
 const me = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
 let currentExecutor: PublicRunExecutor | undefined;
 let subscribed: unknown;
+let busTasks: CancellableTask[] = [];
 const claimedByOther = new Map<string, number>();
 
 function bus(): PublicBusApi | undefined {
@@ -238,14 +247,19 @@ function sendReply(b: PublicBusApi, replyTopic: string, result: PublicRunResult)
 	}
 }
 
+function trackTask(task: unknown): void {
+	if (task && typeof (task as CancellableTask).cancel === 'function')
+		busTasks.push(task as CancellableTask);
+}
+
 function armPull(b: PublicBusApi): void {
 	if (subscribed !== b || typeof b.pullPublic !== 'function')
 		return;
 	try {
-		b.pullPublic(TOPIC_PUBLIC_RUN, (raw: unknown) => {
+		trackTask(b.pullPublic(TOPIC_PUBLIC_RUN, (raw: unknown) => {
 			queueMicrotask(() => armPull(b));
 			void runAndReply(b, raw);
-		});
+		}));
 	}
 	catch (e) {
 		log(`bus: pullPublic(${TOPIC_PUBLIC_RUN}) failed: ${e instanceof Error ? e.message : String(e)}`, 'warn');
@@ -261,32 +275,46 @@ async function runAndReply(b: PublicBusApi, raw: unknown): Promise<void> {
 	sendReply(b, replyTopic, result);
 }
 
+/** Cancels public-bus subscriptions and any cancellable RPC handles on deactivate. */
+export function disposePublicBus(): void {
+	for (const task of busTasks) {
+		try {
+			task.cancel?.();
+		}
+		catch {}
+	}
+	busTasks = [];
+	subscribed = undefined;
+	claimedByOther.clear();
+}
+
 /** Registers the public message-bus listeners on `returnpath.run`; safe to call more than once. */
 export function initPublicBus(executor: PublicRunExecutor): void {
 	currentExecutor = executor;
 	const b = bus();
 	if (!b || subscribed === b)
 		return;
+	busTasks = [];
 	claimedByOther.clear();
 	try {
-		b.subscribe?.(TOPIC_CLAIM, (m: unknown) => {
+		trackTask(b.subscribe?.(TOPIC_CLAIM, (m: unknown) => {
 			const claim = m as ClaimMessage | null;
 			if (!claim || typeof claim !== 'object' || claim.from === me || typeof claim.key !== 'string')
 				return;
 			const now = Date.now();
 			pruneClaims(now);
 			claimedByOther.set(claim.key, now);
-		});
+		}));
 	}
 	catch {}
 	let registered = false;
 	if (typeof b.subscribePublic === 'function') {
 		try {
-			b.subscribePublic(TOPIC_PUBLIC_RUN, (raw: unknown) => {
+			trackTask(b.subscribePublic(TOPIC_PUBLIC_RUN, (raw: unknown) => {
 				if (!claimBroadcast(b, raw))
 					return;
 				void runAndReply(b, raw);
-			});
+			}));
 			registered = true;
 		}
 		catch (e) {
@@ -300,7 +328,7 @@ export function initPublicBus(executor: PublicRunExecutor): void {
 	}
 	if (typeof b.rpcServicePublic === 'function') {
 		try {
-			b.rpcServicePublic(TOPIC_PUBLIC_RUN, async (raw: unknown) => {
+			trackTask(b.rpcServicePublic(TOPIC_PUBLIC_RUN, async (raw: unknown) => {
 				const exec = currentExecutor;
 				if (!exec) {
 					return { ok: false, version: extensionConfig.version, durationMs: 0, error: 'Return Path executor is not initialized.' } satisfies PublicRunResult;
@@ -310,7 +338,7 @@ export function initPublicBus(executor: PublicRunExecutor): void {
 				if (meta.explicitReplyTopic)
 					sendReply(b, meta.replyTopic, result);
 				return result;
-			});
+			}));
 			registered = true;
 		}
 		catch (e) {
@@ -444,11 +472,14 @@ function parsePayload(raw: unknown): { kind: 'hf'; req: ParsedHfRequest } | { ki
 		const net = nonEmptyString(obj.net);
 		if (!net)
 			throw new Error('Missing required "net" for HF analysis.');
+		const hz = parseSpeedHz(obj);
+		const hzSource = hz !== undefined ? (obj.speedSource === 'config' ? 'config' : 'explicit') : undefined;
 		return {
 			kind: 'hf',
 			req: {
 				net,
-				hz: parseSpeedHz(obj),
+				hz,
+				hzSource,
 				drivers: parseDrivers(obj),
 				draw,
 				timeoutMs,

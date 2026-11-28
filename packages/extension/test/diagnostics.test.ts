@@ -73,7 +73,7 @@ test('Selected trace: a power rail goes straight to the DC wizard, a signal net 
 	assert.ok(signal.dialogs.every(d => d.kind !== 'confirm' && !/^(Nets? to check|Speed of)/.test(d.prompt)), 'no net or speed question');
 	assert.match(signal.messages.at(-1)!, /^Return paths: \d+\/100 — (Good|Fair|Needs work)\./);
 	assert.match(signal.messages.at(-1)!, /^CLK: \d+ finding/m);
-	assert.match(signal.messages.at(-1)!, /CLK: clock at 16 MHz[^\n]*The usual speed/);
+	assert.match(signal.messages.at(-1)!, /CLK: clock at 16 MHz \(assumed from net name\)[^\n]*Assumed from the net name/);
 });
 
 test('an error ends in a dialog and an error entry with its stack in the log', async () => {

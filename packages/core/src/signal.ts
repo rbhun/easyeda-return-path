@@ -56,7 +56,15 @@ const CLOCK = {
   dflt: 3,
   edges: 'set by the oscillator or clock output',
 };
-const ETHERNET = { speeds: [sp(M(10), '10BASE-T, 10 Mb/s', 10), sp(M(125), '100BASE-TX, 125 Mbaud', 3)], dflt: 1, edges: 'set by the PHY' };
+const ETHERNET = {
+  speeds: [
+    sp(M(7.5), '10BASE-T1L, 7.5 Mbaud', 12),
+    sp(M(10), '10BASE-T, 10 Mb/s', 10),
+    sp(M(125), '100BASE-TX, 125 Mbaud', 3),
+  ],
+  dflt: 2,
+  edges: 'set by the PHY',
+};
 const SDIO = { speeds: [sp(M(25), '25 MHz (default speed)', 2), sp(M(50), '50 MHz (high speed)', 1)], dflt: 0, edges: PUSH_PULL };
 const PWM = { speeds: [sp(k(1), '1 kHz', 10), sp(k(20), '20 kHz', 10), sp(k(100), '100 kHz', 10), sp(M(1), '1 MHz', 5)], dflt: 1, edges: PUSH_PULL };
 export const GENERIC: SignalKind = {
@@ -128,9 +136,9 @@ export function classifySignal(net: string, pinNames: (string | undefined)[] = [
   return undefined;
 }
 
-/** "400k", "12 MHz", "115200", "3.072M" → Hz; undefined when it is not a frequency. */
+/** "400k", "12 MHz", "7.5 MBd", "115200", "3.072M" → Hz; undefined when it is not a frequency. */
 export function parseHz(text: string): number | undefined {
-  const m = text.trim().match(/^(\d+(?:[.,]\d+)?)\s*([kKmMgG]?)(?:hz|Hz|HZ|b\/s|bps|baud)?$/);
+  const m = text.trim().match(/^(\d+(?:[.,]\d+)?)\s*([kKmMgG]?)(?:hz|b\/s|bps|baud|bd)?$/i);
   if (!m) return undefined;
   const v = Number(m[1].replace(',', '.')) * ({ '': 1, k: 1e3, m: 1e6, g: 1e9 }[m[2].toLowerCase() as '' | 'k' | 'm' | 'g'] ?? 1);
   return v > 0 ? v : undefined;
@@ -160,23 +168,27 @@ export interface SignalSummary {
   /** Trace length above which the trace acts as a transmission line (one sixth of the edge's length on the board), mm. */
   criticalMm: number;
   transmissionLine: boolean;
+  /** True when the speed was assumed from the net name rather than given explicitly or in BoardInfo. */
+  assumed?: boolean;
   message: string;
 }
 
 /** What the speed means for this trace: the highest frequency in the edges, and whether the trace acts as a transmission line. */
-export function summariseSignal(net: string, kind: SignalKind, hz: number, lengthMm: number): SignalSummary {
+export function summariseSignal(net: string, kind: SignalKind, hz: number, lengthMm: number, opts?: { assumed?: boolean }): SignalSummary {
   const riseNs = riseAt(kind, hz);
   const kneeHz = 0.35 / (riseNs * 1e-9);
   const criticalMm = (riseNs * MM_PER_NS) / 6;
   const transmissionLine = lengthMm > criticalMm;
+  const assumed = opts?.assumed === true;
   const len = (mm: number) => (mm >= 1000 ? `${(mm / 1000).toFixed(1)} m` : `${mm.toFixed(0)} mm`);
   const what = kind.type === 'other' ? '' : `${kind.label} `;
+  const speedTag = assumed ? `${formatHz(hz)} (assumed from net name)` : formatHz(hz);
   const message =
-    `${net}: ${what}at ${formatHz(hz)}. Edges ≈ ${riseNs < 10 ? riseNs.toFixed(1) : riseNs.toFixed(0)} ns (${kind.edges}), so the signal has content up to ≈ ${formatHz(Number(kneeHz.toPrecision(2)))}. ` +
+    `${net}: ${what}at ${speedTag}. Edges ≈ ${riseNs < 10 ? riseNs.toFixed(1) : riseNs.toFixed(0)} ns (${kind.edges}), so the signal has content up to ≈ ${formatHz(Number(kneeHz.toPrecision(2)))}. ` +
     (transmissionLine
       ? `At ${len(lengthMm)} the trace is longer than ${len(criticalMm)}, so it acts as a transmission line: a broken return path also causes reflections and ringing, besides crosstalk and emission.`
       : `At ${len(lengthMm)} the trace is shorter than the ${len(criticalMm)} at which it would act as a transmission line, so a broken return path matters for crosstalk and emission rather than for the signal's own shape.`);
-  return { kneeHz, criticalMm, transmissionLine, message };
+  return { kneeHz, criticalMm, transmissionLine, ...(opts?.assumed !== undefined ? { assumed } : {}), message };
 }
 
 export interface HfCandidate {

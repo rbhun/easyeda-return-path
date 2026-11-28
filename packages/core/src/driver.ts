@@ -1,7 +1,7 @@
 // Which part drives a signal net (D3), guessed from schematic pin names with the pin-hint rules,
 // and the driver-side close of the return loop (brief: "rising edge → VDD, falling edge → VSS").
 import { isGroundNet, looksLikePowerNet, returnPads } from './dc/rails.js';
-import { resolveNet } from './nets.js';
+import { netKey, resolveNet, sameNet, uniqueNets } from './nets.js';
 import { dist } from './geom.js';
 import type { Board, Component, Pad, Pt } from './types.js';
 
@@ -128,4 +128,99 @@ export function driverLoop(board: Board, designator: string, net: string, refNet
     }
   }
   return loop;
+}
+
+export interface DriverGroundBoard {
+  nets?: string[];
+  components: Pick<Component, 'id' | 'designator' | 'padIds'>[];
+  pads: (Pick<Pad, 'componentId' | 'net' | 'pinName' | 'at'> & { id?: string })[];
+}
+
+export interface DriverGroundResult {
+  /** Ground net(s) connected to the driver's ground pin(s). */
+  nets: string[];
+  /** Driver component designator(s) used to determine the ground domain. */
+  drivers: string[];
+}
+
+/**
+ * Finds the default reference ground domain for `net`: the ground net of the driver's ground pin.
+ * Uses `explicitDrivers` when given, otherwise `guessDrivers` drivers, falling back to active
+ * (non-passive) components connected to `net`. When a driver straddles multiple ground domains
+ * (e.g. an isolated transceiver), selects the ground pin nearest the signal pin.
+ */
+export function driverGroundNets(
+  board: DriverGroundBoard,
+  net: string,
+  explicitDrivers?: string[],
+): DriverGroundResult {
+  const targetKey = netKey(net);
+  const compsById = new Map(board.components.map((c) => [c.id, c]));
+  const padsByComp = new Map<string, (Pick<Pad, 'componentId' | 'net' | 'pinName' | 'at'> & { id?: string })[]>();
+  for (const p of board.pads) {
+    if (!p.componentId) continue;
+    let arr = padsByComp.get(p.componentId);
+    if (!arr) {
+      arr = [];
+      padsByComp.set(p.componentId, arr);
+    }
+    arr.push(p);
+  }
+
+  // Collect active components connected to `net` along with their signal pad and pin role.
+  const active: { comp: Pick<Component, 'id' | 'designator' | 'padIds'>; signalPad: Pick<Pad, 'componentId' | 'net' | 'pinName' | 'at'>; role: PinRole }[] = [];
+  const seenComp = new Set<string>();
+  for (const p of board.pads) {
+    if (!p.net || netKey(p.net) !== targetKey || !p.componentId || seenComp.has(p.componentId)) continue;
+    const comp = compsById.get(p.componentId);
+    if (!comp || isPassive(comp as Component)) continue;
+    seenComp.add(comp.id);
+    active.push({ comp, signalPad: p, role: pinRole(p.pinName).role });
+  }
+  if (!active.length) return { nets: [], drivers: [] };
+
+  let chosen = active;
+  if (explicitDrivers?.length) {
+    const wanted = new Set(explicitDrivers.map((d) => d.trim().toLowerCase()).filter(Boolean));
+    const matched = active.filter((a) => wanted.has(a.comp.designator.toLowerCase()));
+    if (matched.length) chosen = matched;
+  } else if (pinRole(net).role !== 'bidirectional') {
+    const named = active.filter((a) => a.role === 'driver');
+    if (named.length) {
+      chosen = named;
+    } else {
+      const rest = active.filter((a) => a.role !== 'receiver');
+      if (rest.length === 1 && rest[0].role !== 'bidirectional') {
+        chosen = rest;
+      }
+    }
+  }
+
+  const foundNets: string[] = [];
+  const usedDrivers: string[] = [];
+
+  for (const { comp, signalPad } of chosen) {
+    const own = padsByComp.get(comp.id) ?? [];
+    const gndPads = own.filter((p) => p.net && !sameNet(p.net, net) && isGroundNet(p.net));
+    if (!gndPads.length) continue;
+
+    // Prefer dedicated ground/return pins (GND, VSS, EP, etc.) over tied-low control pins when named.
+    const distinctGroundNets = uniqueNets(gndPads.map((p) => p.net));
+    if (distinctGroundNets.length === 1) {
+      foundNets.push(distinctGroundNets[0]);
+      usedDrivers.push(comp.designator);
+      continue;
+    }
+
+    // Multi-domain part: pick the ground pin nearest the signal pin (preferring return-named pins).
+    const candidates = gndPads.filter((p) => returnPads([p as Pad], p.net).pads.length > 0);
+    const pool = candidates.length ? candidates : gndPads;
+    const nearest = [...pool].sort((a, b) => dist(a.at, signalPad.at) - dist(b.at, signalPad.at))[0];
+    if (nearest) {
+      foundNets.push(nearest.net);
+      usedDrivers.push(comp.designator);
+    }
+  }
+
+  return { nets: uniqueNets(foundNets), drivers: [...new Set(usedDrivers)] };
 }

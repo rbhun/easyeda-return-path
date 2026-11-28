@@ -56,6 +56,8 @@ export interface PanelHost {
 	redrawNet?: (net: string) => Promise<void>;
 	/** Drops one stored result, and its trace when that net is the one drawn. */
 	deleteCheck?: (net: string) => Promise<void>;
+	/** Called when the panel page connects so the extension can run deferred startup checks. */
+	onPanelHello?: () => void;
 }
 
 interface Shared {
@@ -73,6 +75,8 @@ interface Shared {
 	style: Record<Role, RoleStyle> | undefined;
 	/** One pad or part selected on the canvas, so Rerun becomes a run for it alone. */
 	selection: PanelSelection | undefined;
+	/** Warning banner when an older public-bus RPC handler answered mcp.rcp.info. */
+	busWarning: string | undefined;
 }
 export interface PanelSelection {
 	kind: 'pad' | 'component';
@@ -90,7 +94,8 @@ const me = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}
 let host: PanelHost | undefined;
 /** The bus the subscriptions are on; a new editor API object needs new subscriptions. */
 let subscribed: unknown;
-const shared: Shared = { result: undefined, lastRun: undefined, overlay: 'none', overlayOwner: undefined, busy: undefined, busyOwner: undefined, panelOwner: undefined, pageConnected: false, closedByUser: false, style: undefined, selection: undefined };
+let panelTasks: { cancel?: () => void }[] = [];
+const shared: Shared = { result: undefined, lastRun: undefined, overlay: 'none', overlayOwner: undefined, busy: undefined, busyOwner: undefined, panelOwner: undefined, pageConnected: false, closedByUser: false, style: undefined, selection: undefined, busWarning: undefined };
 const stampOf: Partial<Record<Field, number>> = {};
 let clock = 0;
 /** Strictly increasing, so two changes in one millisecond keep their order. */
@@ -207,12 +212,33 @@ export function initPanel(h: PanelHost): void {
 	}
 }
 
+/** Sets or clears a panel-level warning banner (e.g. stale public-bus handler needing restart). */
+export function setBusWarning(warning: string | undefined): void {
+	if (shared.busWarning === warning)
+		return;
+	share({ busWarning: warning });
+	publishState();
+}
+
+/** Cancels panel bus subscriptions on extension deactivate. */
+export function disposePanel(): void {
+	for (const task of panelTasks) {
+		try {
+			task.cancel?.();
+		}
+		catch {}
+	}
+	panelTasks = [];
+	subscribed = undefined;
+}
+
 function startPanel(): void {
 	const b = bus();
 	if (!b || subscribed === b)
 		return;
+	panelTasks = [];
 	// A new editor API object means a new editor session: nothing shared earlier applies.
-	Object.assign(shared, { result: undefined, lastRun: undefined, overlay: 'none', overlayOwner: undefined, busy: undefined, busyOwner: undefined, panelOwner: undefined, pageConnected: false, closedByUser: false, style: undefined, selection: undefined });
+	Object.assign(shared, { result: undefined, lastRun: undefined, overlay: 'none', overlayOwner: undefined, busy: undefined, busyOwner: undefined, panelOwner: undefined, pageConnected: false, closedByUser: false, style: undefined, selection: undefined, busWarning: undefined });
 	for (const k of Object.keys(stampOf) as Field[])
 		delete stampOf[k];
 	setSharedStyle(undefined);
@@ -224,8 +250,8 @@ function startPanel(): void {
 		};
 	});
 	try {
-		b.subscribe(TOPIC_COMMAND, (m: PanelCommand) => void onCommand(m).catch(e => commandFailed(m, e)));
-		b.subscribe(TOPIC_SYNC, (m: SyncMessage) => {
+		const t1 = b.subscribe(TOPIC_COMMAND, (m: PanelCommand) => void onCommand(m).catch(e => commandFailed(m, e)));
+		const t2 = b.subscribe(TOPIC_SYNC, (m: SyncMessage) => {
 			try {
 				onSync(m);
 			}
@@ -233,6 +259,10 @@ function startPanel(): void {
 				log(`panel: shared state from another instance not taken: ${e instanceof Error ? e.message : String(e)}`, 'error');
 			}
 		});
+		if (t1 && typeof (t1 as { cancel?: () => void }).cancel === 'function')
+			panelTasks.push(t1 as { cancel?: () => void });
+		if (t2 && typeof (t2 as { cancel?: () => void }).cancel === 'function')
+			panelTasks.push(t2 as { cancel?: () => void });
 		subscribed = b;
 	}
 	catch (e) {
@@ -332,6 +362,7 @@ async function onCommand(m: PanelCommand): Promise<void> {
 	if (m.cmd === 'hello') {
 		share({ panelOwner: me, pageConnected: true });
 		publishState();
+		host?.onPanelHello?.();
 		return;
 	}
 	if (m.cmd === 'style' || m.cmd === 'resetStyle') {
@@ -512,6 +543,7 @@ function publishStateNow(): void {
 	publish(TOPIC_STATE, {
 		version: extensionConfig.version,
 		busy: shared.busy,
+		...(shared.busWarning ? { busWarning: shared.busWarning } : {}),
 		overlay: overlayNow(),
 		leftover: leftover(),
 		lastRun: host?.lastRunLabel(),

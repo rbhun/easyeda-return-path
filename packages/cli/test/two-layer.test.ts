@@ -109,7 +109,7 @@ test('net names differ only in case: one net, as in EasyEDA, for the board, the 
   const mixed = parseEasyEdaPcb({ pcb: mixedPcb, footprints });
   assert.deepEqual(mixed.nets, coplanar.nets);
   assert.ok(!mixed.tracks.some((t) => t.net === 'gnd' || t.net === '3v3') && !mixed.pads.some((p) => p.net === 'gnd' || p.net === '3v3'));
-  assert.ok(mixed.warnings.some((w) => /GND and gnd differ only in letter case.*analysed as GND/.test(w)), mixed.warnings.join('\n'));
+  assert.ok(mixed.warnings.some((w) => /Net hygiene: nets GND and gnd differ only in case; probably merged by EasyEDA, rename for clarity\./.test(w)), mixed.warnings.join('\n'));
 
   assert.deepEqual(kinds(mixed, 'clk'), kinds(coplanar, 'CLK'));
   assert.equal(analyzeNet(mixed, 'clk').net, 'CLK');

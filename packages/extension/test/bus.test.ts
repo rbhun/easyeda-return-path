@@ -661,3 +661,61 @@ test('mcp.rcp.startAnalysis runs a small HF batch and rejects when no PCB is foc
 	assert.equal(err.ok, false);
 	assert.match(err.error, /Focus a PCB document first/);
 });
+
+test('Item 4: TXP speed from net name is marked assumed, while BoardInfo 7.5 MBd (10BASE-T1L) overrides name and fallback config', async () => {
+	// Clone demoBoard and rename CLK -> TXP to mirror ADIN1110 10BASE-T1L TXP/TXN.
+	const ethBoard = {
+		...demoBoard,
+		nets: demoBoard.nets.map(n => (n === 'CLK' ? 'TXP' : n)),
+		tracks: demoBoard.tracks.map(t => (t.net === 'CLK' ? { ...t, net: 'TXP' } : t)),
+		vias: demoBoard.vias.map(v => (v.net === 'CLK' ? { ...v, net: 'TXP' } : v)),
+		pads: demoBoard.pads.map(p => (p.net === 'CLK' ? { ...p, net: 'TXP' } : p)),
+	};
+	const mock = activateWith(ethBoard);
+
+	// 1. Without BoardInfo or explicit speed: name-based 125 MHz is marked assumed.
+	const assumedRun = await mock.eda.sys_MessageBus.rpcCallPublic('mcp.rcp.startAnalysis', {
+		kind: 'hf',
+		net: 'TXP',
+		draw: false,
+		waitMs: 15_000,
+	}) as any;
+	assert.equal(assumedRun.ok, true, assumedRun.error);
+	assert.equal(assumedRun.data.status, 'completed');
+	assert.equal(assumedRun.data.result.hf.signal.hz, 125e6);
+	assert.equal(assumedRun.data.result.hf.signal.assumed, true);
+	assert.equal(assumedRun.data.result.hf.signal.speedSource, 'assumed');
+	assert.ok(assumedRun.data.result.lines.some((l: string) => /assumed from net name/.test(l)));
+
+	// 2. Configure BoardInfo with ADIN1110 10BASE-T1L (7.5 MBd) plus a fallback stored hf.speedHz (50 MHz).
+	// BoardInfo speed MUST win over both the name-based 125 MHz and fallback stored hf.speedHz!
+	const cfg = await mock.eda.sys_MessageBus.rpcCallPublic('mcp.rcp.setConfig', {
+		hf: { speedHz: 50e6 },
+		boardInfo: {
+			nets: [{ net: 'TXP', protocol: '10BASE-T1L', speed: '7.5 MBd' }],
+		},
+	}) as any;
+	assert.equal(cfg.ok, true, cfg.error);
+
+	const boardInfoRun = await mock.eda.sys_MessageBus.rpcCallPublic('mcp.rcp.startAnalysis', {
+		kind: 'hf',
+		net: 'TXP',
+		draw: false,
+		waitMs: 15_000,
+	}) as any;
+	assert.equal(boardInfoRun.ok, true, boardInfoRun.error);
+	assert.equal(boardInfoRun.data.status, 'completed');
+	assert.equal(boardInfoRun.data.result.hf.signal.hz, 7.5e6);
+	assert.equal(boardInfoRun.data.result.hf.signal.assumed, false);
+	assert.equal(boardInfoRun.data.result.hf.signal.speedSource, 'boardInfo');
+	assert.ok(!boardInfoRun.data.result.lines.some((l: string) => /assumed from net name/.test(l)));
+});
+
+test('Item 1: deactivate() tears down extension bus handlers cleanly', () => {
+	const mock = activateWith(demoBoard);
+	assert.equal(typeof ext.deactivate, 'function');
+	ext.deactivate();
+	// Re-activating after deactivate works cleanly without throwing.
+	ext.activate();
+	assert.ok(mock.eda);
+});

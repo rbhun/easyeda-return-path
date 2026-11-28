@@ -6,14 +6,20 @@ import { parseEasyEdaPcb, type ParseOptions } from './parse.js';
 import { projectPinNames, splitEpru } from './project.js';
 
 /**
- * Load a board from an EasyEDA Pro project (.epro / .zip: PCB *.epcb + FOOTPRINT *.efoo + optional *.ecop;
+ * Load a board from an EasyEDA Pro project (.epro / .epro3 / .zip: PCB *.epcb + FOOTPRINT *.efoo + optional *.ecop;
  * .epro2: one *.epru holding all documents)
  * or a bare PCB document (.epcb / saved getDocumentSource() text).
  */
 export function loadBoard(file: string, opts: ParseOptions & { pcb?: string } = {}): Board {
   const ext = extname(file).toLowerCase();
   const buf = readFileSync(file);
-  if (ext !== '.epro' && ext !== '.zip' && ext !== '.epro2') return parseEasyEdaPcb({ pcb: buf.toString('utf8') }, opts);
+  const isZipBytes = buf.length >= 4 && buf[0] === 0x50 && buf[1] === 0x4b && buf[2] === 0x03 && buf[3] === 0x04;
+  if (ext !== '.epro' && ext !== '.zip' && ext !== '.epro2' && ext !== '.epro3' && !isZipBytes) {
+    return parseEasyEdaPcb({ pcb: buf.toString('utf8') }, opts);
+  }
+  if (ext === '.epro3' && !isZipBytes) {
+    return parseEasyEdaPcb({ pcb: buf.toString('utf8') }, opts);
+  }
 
   const entries = unzipSync(new Uint8Array(buf));
   const pcbs: [string, string][] = [];

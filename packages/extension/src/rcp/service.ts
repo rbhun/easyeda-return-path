@@ -1,7 +1,7 @@
 import { netKey } from '@returnpath/core';
 import extensionConfig from '../../extension.json' with { type: 'json' };
 import { checkNetGeometry, summarizeFindings } from './checker.js';
-import { getEffectiveCheckRules, getRcpConfig, setRcpConfig } from './config.js';
+import { getEffectiveCheckRules, getRcpConfig, readCurrentProjectConfig, setRcpConfig } from './config.js';
 import {
   clearBoardCache,
   probeCopper,
@@ -64,10 +64,15 @@ export const MAX_REPLY_BYTES = 240 * 1024;
 const DEFAULT_LIST_LIMIT = 50;
 const MAX_LIST_LIMIT = 200;
 
+type CancellableTask = { cancel?: () => void };
+
 let registeredTopics: string[] = [];
+let registeredTasks: CancellableTask[] = [];
 let registeredAt: string | null = null;
 let registeredBus: unknown = null;
 let currentHost: RcpHost | undefined;
+let staleBusWarning: string | null = null;
+let staleBusCheckedForBus: unknown = null;
 
 function utf8ByteLength(value: unknown): number {
   return new TextEncoder().encode(JSON.stringify(value)).byteLength;
@@ -205,11 +210,13 @@ async function handleCheckNet(message: unknown): Promise<CheckNetReplyData> {
   }
 
   const rules = await getEffectiveCheckRules(req.rules ?? null);
-  const res = checkNetGeometry(snapshotToCheckInput(snap), resolved, rules);
+  const { boardInfo } = await readCurrentProjectConfig();
+  const res = checkNetGeometry({ ...snapshotToCheckInput(snap), boardInfo }, resolved, rules);
   const payload: CheckNetReplyData = {
     net: res.net,
     unit: 'mm',
     ...(res.skipped ? { skipped: true, reason: res.reason } : {}),
+    ...(res.assessed === false ? { assessed: false, notAssessedReason: res.notAssessedReason } : {}),
     segmentsChecked: res.segmentsChecked,
     viasChecked: res.viasChecked,
     referenceNetsUsed: res.referenceNetsUsed,
@@ -287,7 +294,7 @@ function handleCancelAnalysis(message: unknown): CancelAnalysisReplyData {
 }
 
 function serve<T>(topic: RcpTopic, handler: (message: unknown) => Promise<T> | T): void {
-  eda.sys_MessageBus.rpcServicePublic(topic, async (message: unknown): Promise<ServiceEnvelope<T>> => {
+  const maybeTask = eda.sys_MessageBus.rpcServicePublic(topic, async (message: unknown): Promise<ServiceEnvelope<T>> => {
     try {
       const data = toPlainJson(await handler(message ?? null));
       const envelope: ServiceEnvelope<T> = { ok: true, data };
@@ -304,7 +311,10 @@ function serve<T>(topic: RcpTopic, handler: (message: unknown) => Promise<T> | T
         error: error instanceof Error ? error.message : String(error),
       };
     }
-  });
+  }) as unknown as CancellableTask | void;
+  if (maybeTask && typeof maybeTask.cancel === 'function') {
+    registeredTasks.push(maybeTask);
+  }
   registeredTopics.push(topic);
 }
 
@@ -320,9 +330,12 @@ export function registerRcpServices(host?: RcpHost): void {
   }
   if (registeredBus !== bus) {
     resetJobState();
+    staleBusWarning = null;
+    staleBusCheckedForBus = null;
   }
   registeredBus = bus;
   registeredTopics = [];
+  registeredTasks = [];
   serve('mcp.rcp.info', handleInfo);
   serve('mcp.rcp.listNets', handleListNets);
   serve('mcp.rcp.checkNet', handleCheckNet);
@@ -337,26 +350,83 @@ export function registerRcpServices(host?: RcpHost): void {
   registeredAt = new Date().toISOString();
 }
 
+/** Unregisters any cancellable rpcServicePublic handles on deactivate. */
+export function unregisterRcpServices(): void {
+  for (const task of registeredTasks) {
+    try {
+      task.cancel?.();
+    } catch {
+      // Best-effort cleanup on deactivate.
+    }
+  }
+  registeredTasks = [];
+  registeredTopics = [];
+  registeredAt = null;
+  registeredBus = null;
+}
+
+/**
+ * Calls `mcp.rcp.info` over the public bus to detect stale handlers left behind by an older
+ * installed version of the extension (EasyEDA's rpcServicePublic registrations outlive disable/enable
+ * and updates until EasyEDA is restarted).
+ */
+export async function checkStalePublicBusHandler(timeoutMs = 3000): Promise<string | null> {
+  const bus = eda.sys_MessageBus as {
+    rpcCallPublic?: (topic: string, message?: unknown, timeout?: number) => Promise<unknown>;
+  } | undefined;
+  if (typeof bus?.rpcCallPublic !== 'function') return staleBusWarning;
+  try {
+    const reply = (await bus.rpcCallPublic('mcp.rcp.info', null, timeoutMs)) as
+      | { ok?: boolean; data?: { version?: unknown } }
+      | undefined;
+    if (reply?.ok && typeof reply.data?.version === 'string') {
+      staleBusCheckedForBus = bus;
+      if (reply.data.version !== SERVICE_VERSION) {
+        staleBusWarning = `Stale public-bus handler: mcp.rcp.info answered v${reply.data.version}, but v${SERVICE_VERSION} is installed. Restart EasyEDA to activate v${SERVICE_VERSION}.`;
+        return staleBusWarning;
+      }
+      staleBusWarning = null;
+      return null;
+    }
+  } catch {
+    // Ignore when no PCB is focused yet or rpcCallPublic is unavailable; caller can retry later.
+  }
+  return staleBusWarning;
+}
+
+export function getStaleBusWarning(): string | null {
+  return staleBusWarning;
+}
+
+export function hasCheckedStaleBus(): boolean {
+  return staleBusCheckedForBus === eda.sys_MessageBus;
+}
+
 export function getServiceStatus(): {
   service: string;
   version: string;
   registeredAt: string | null;
   topics: string[];
+  staleBusWarning: string | null;
 } {
   return {
     service: SERVICE_NAME,
     version: SERVICE_VERSION,
     registeredAt,
     topics: [...registeredTopics],
+    staleBusWarning,
   };
 }
 
 /** Test helper to reset module-level registration, job history, and board cache between test cases. */
 export function resetRcpServiceState(): void {
+  registeredTasks = [];
   registeredTopics = [];
   registeredAt = null;
   registeredBus = null;
   currentHost = undefined;
+  staleBusWarning = null;
+  staleBusCheckedForBus = null;
   clearBoardCache();
   resetJobState();
 }

@@ -6,13 +6,13 @@
 import { analyzeNetSteps, assignChokes, buildDcSetup, checkReturn, classifySignal, CLOCK_KIND, dropCheck, formatHz, GENERIC, guessDrive, guessDrivers, guessEdge, guessRailGroup, hfApplicability, hfCandidates, netInfo, railInfo, reportLines, signalKindForProtocol, solveDcSteps, summariseSignal, traceStreamlines, uniqueNets, viewOf, withNet, withProps, worseEnd, DRAWN_STREAMS, FOCUS_STREAMS, focusInput, guessRails, padsOf, railLabel, railNetsOf, resolveDcInput, resolveNet, sameNet, type Board, type BoardInfo, type CheckView, type DcSetupInput, type Finding, type NetCheck, type NetInfo, type Pad, type SignalKind, type Tick } from '@returnpath/core';
 import extensionConfig from '../extension.json' with { type: 'json' };
 import { boardInfo } from './board-info';
-import { initPublicBus, type ParsedDcRequest, type ParsedHfRequest, type PublicDcResult, type PublicHfResult, type PublicRunExecutor } from './bus';
+import { disposePublicBus, initPublicBus, type ParsedDcRequest, type ParsedHfRequest, type PublicDcResult, type PublicHfResult, type PublicRunExecutor } from './bus';
 import { carriesCurrent, drawDc } from './dc-overlay';
 import { addPinNames, readBoard, selectedNet, selectedNets, selectedPart, type SelectedPart } from './eda-board';
 import { clearOverlay, drawAnalysis, leftoverOverlay, overlayNet, overlayState, replaceCheckMarkers, toggleOverlay } from './overlay';
-import { autoOpenPanel, clearReport, forwardCheckRedraw, forwardDropTrace, forwardOverlayCommand, initPanel, panelReady, openPanel, publishState, releaseOverlay, report, shareLastRun, sharedLastRun } from './panel';
+import { autoOpenPanel, clearReport, disposePanel, forwardCheckRedraw, forwardDropTrace, forwardOverlayCommand, initPanel, panelReady, openPanel, publishState, releaseOverlay, report, setBusWarning, shareLastRun, sharedLastRun } from './panel';
 import { beginRun, boardSizes, cancelRunning, checkpoint, chosenRunFolder, endRun, guarded, log, logFileProblem, logFilePath, logStartup, readStored, recordResult, runFolderStatus, runSteps, savedLog, saveLogAs, setRunFolder as storeRunFolder, timed, toast, unwrittenRun, writeStored, writeUnwrittenRun } from './runner';
-import { getServiceStatus, registerRcpServices, RCP_TOPICS } from './rcp/service';
+import { checkStalePublicBusHandler, getServiceStatus, hasCheckedStaleBus, registerRcpServices, unregisterRcpServices, RCP_TOPICS } from './rcp/service';
 import type { RcpHost } from './rcp/types';
 import { roleColour } from './style';
 import { dialogAsk, loggedAsk, runDcWizard, withBack, type Ask } from './wizard';
@@ -30,11 +30,31 @@ export function activate(status?: 'onStartupFinished', arg?: string): void {
 	ensureInitialized();
 }
 
+export function deactivate(): void {
+	unregisterRcpServices();
+	disposePublicBus();
+	disposePanel();
+}
+
+function verifyPublicBusVersion(): void {
+	void checkStalePublicBusHandler().then((warn) => {
+		if (warn) {
+			log(warn, 'warn');
+			setBusWarning(warn);
+		}
+		else {
+			setBusWarning(undefined);
+		}
+	}).catch(() => {});
+}
+
 function ensureInitialized(): void {
 	initPanel(panelHost);
 	initPublicBus(publicExecutor);
 	try {
 		registerRcpServices(rcpHost);
+		if (!hasCheckedStaleBus())
+			verifyPublicBusVersion();
 	}
 	catch (e) {
 		log(`mcp.rcp: registration failed: ${e instanceof Error ? e.message : String(e)}`, 'warn');
@@ -43,9 +63,11 @@ function ensureInitialized(): void {
 
 export function about(): void {
 	ensureInitialized();
-	const topics = getServiceStatus().topics;
+	const status = getServiceStatus();
+	const topics = status.topics;
 	const bridge = `MCP bridge services (no PCB edits):\n${(topics.length ? topics : [...RCP_TOPICS]).join('\n')}${topics.length ? '' : '\n(not registered: see the saved log)'}`;
-	eda.sys_Dialog.showInformationMessage(`${t('Return-path overlay v${1}', extensionConfig.version)}\n\n${t('Analyses, the overlay and its colours are in the panel: Return Path > Open Panel. If the editor froze, reopen it and use Return Path > Show Saved Log.')}\n\n${bridge}`, t('About'));
+	const staleNote = status.staleBusWarning ? `\n\nWARNING: ${status.staleBusWarning}` : '';
+	eda.sys_Dialog.showInformationMessage(`${t('Return-path overlay v${1}', extensionConfig.version)}\n\n${t('Analyses, the overlay and its colours are in the panel: Return Path > Open Panel. If the editor froze, reopen it and use Return Path > Show Saved Log.')}\n\n${bridge}${staleNote}`, t('About'));
 }
 
 function confirm(content: string, title: string, ok: string): Promise<boolean> {
@@ -411,7 +433,7 @@ async function writeChecks(checks: NetCheck[]): Promise<void> {
 async function executeHfAnalysis(
 	board: Board,
 	net: string,
-	opts: { drivers: string[]; hz?: number; info: BoardInfo; draw: boolean; timeBudgetMs: number; rememberRun: boolean },
+	opts: { drivers: string[]; hz?: number; hzSource?: 'explicit' | 'config'; info: BoardInfo; draw: boolean; timeBudgetMs: number; rememberRun: boolean },
 ): Promise<{ summary: string; lines: string[]; findings: Finding[]; hf: PublicHfResult; score: CheckView }> {
 	const title = t('Return path');
 	const known = netInfo(opts.info, net);
@@ -448,10 +470,30 @@ async function executeHfAnalysis(
 		: { markers: 0, forwardLayers: [] as string[], returnLayers: [] as string[] };
 	const ownLength = board.tracks.filter(tr => tr.net === net).reduce((sum, tr) => sum + Math.hypot(tr.b.x - tr.a.x, tr.b.y - tr.a.y), 0);
 	const kind = kindOf(net, classifySignal(net, board.pads.filter(p => p.net === net).map(p => p.pinName)), known) ?? GENERIC;
-	const hz = opts.hz ?? known?.speedHz ?? kind.speeds[kind.dflt].hz;
-	const signal = summariseSignal(net, kind, hz, ownLength);
-	const signalData = { type: kind.type, hz, kneeHz: signal.kneeHz, criticalMm: signal.criticalMm, lengthMm: ownLength, transmissionLine: signal.transmissionLine };
-	recordResult('signal', { ...signalData, chosen: !!opts.hz, fromBoardInfo: !opts.hz && !!known?.speedHz });
+	const explicitHz = opts.hzSource === 'config' ? undefined : opts.hz;
+	const configHz = opts.hzSource === 'config' ? opts.hz : undefined;
+	const hz = explicitHz ?? known?.speedHz ?? configHz ?? kind.speeds[kind.dflt].hz;
+	const speedSource: 'explicit' | 'boardInfo' | 'config' | 'assumed' =
+		explicitHz !== undefined
+			? 'explicit'
+			: known?.speedHz !== undefined
+				? 'boardInfo'
+				: configHz !== undefined
+					? 'config'
+					: 'assumed';
+	const assumed = speedSource === 'assumed';
+	const signal = summariseSignal(net, kind, hz, ownLength, { assumed });
+	const signalData = {
+		type: kind.type,
+		hz,
+		kneeHz: signal.kneeHz,
+		criticalMm: signal.criticalMm,
+		lengthMm: ownLength,
+		transmissionLine: signal.transmissionLine,
+		assumed,
+		speedSource,
+	};
+	recordResult('signal', { ...signalData, chosen: speedSource === 'explicit', fromBoardInfo: speedSource === 'boardInfo' });
 	const noted = known && [
 		known.kind && t('kind ${1}', known.kind),
 		known.diffPartner && t('diff partner ${1}', known.diffPartner),
@@ -463,7 +505,7 @@ async function executeHfAnalysis(
 	recordResult('hf', { drivers, stats: analysis.stats, findings: analysis.findings, markers: drawn.markers, returnLayers: drawn.returnLayers, boardWarnings: board.warnings, score: mine.score, status: mine.status, r: mine.r, rW: mine.rW });
 	const detail = [
 		t('${1}: ${2} finding(s), ${3} overlay marker(s).', net, String(analysis.findings.length), String(drawn.markers)),
-		opts.hz || known?.speedHz ? signal.message : `${signal.message} ${t('(The usual speed of this kind of line; HF check asks for the speed.)')}`,
+		assumed ? `${signal.message} ${t('(Assumed from the net name; set the real speed in BoardInfo or HF check.)')}` : signal.message,
 		noted ? t('Board info: ${1}.', noted) : '',
 		opts.draw
 			? drawn.returnLayers.length
@@ -924,6 +966,7 @@ const publicExecutor: PublicRunExecutor = {
 		const out = await executeHfAnalysis(board, net, {
 			drivers,
 			hz: req.hz,
+			hzSource: req.hzSource,
 			info,
 			draw: req.draw,
 			timeBudgetMs: req.timeoutMs ?? HF_BUDGET_MS,
@@ -1051,6 +1094,10 @@ const rcpHost: RcpHost = {
 };
 
 const panelHost = {
+	onPanelHello: () => {
+		if (!hasCheckedStaleBus())
+			verifyPublicBusVersion();
+	},
 	setNetProp: async (m: { net: string; edge?: 'fast' | 'normal' | 'slow'; drive?: 'push-pull' | 'open-drain' }) => {
 		const bi = await boardInfo();
 		const patch: Partial<NetInfo> = {};

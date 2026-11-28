@@ -1,4 +1,4 @@
-import { uniqueNets } from '@returnpath/core';
+import { netInfo, uniqueNets, type BoardInfo } from '@returnpath/core';
 import { handlePublicRunRequest, type PublicRunRequest, type PublicRunResult } from '../bus.js';
 import { isPanelBusy } from '../panel.js';
 import { after, cancelRunning, isRunning, log } from '../runner.js';
@@ -225,7 +225,9 @@ async function runBatchHfJob(
   host: RcpHost,
   opts: {
     nets: string[];
-    speedHz?: number;
+    explicitSpeedHz?: number;
+    configSpeedHz?: number;
+    boardInfo: BoardInfo;
     drivers?: string[];
     draw: boolean;
     timeoutMs: number;
@@ -244,11 +246,17 @@ async function runBatchHfJob(
       }
       const net = opts.nets[i];
       job.progress = { completed: i, total: opts.nets.length, currentNet: net };
+      const hasBoardInfoSpeed = netInfo(opts.boardInfo, net)?.speedHz !== undefined;
+      const useConfigSpeed = opts.explicitSpeedHz === undefined && !hasBoardInfoSpeed && opts.configSpeedHz !== undefined;
       const res = await handlePublicRunRequest(
         {
           kind: 'hf',
           net,
-          ...(opts.speedHz !== undefined ? { speedHz: opts.speedHz } : {}),
+          ...(opts.explicitSpeedHz !== undefined
+            ? { speedHz: opts.explicitSpeedHz }
+            : useConfigSpeed
+              ? { speedHz: opts.configSpeedHz, speedSource: 'config' as const }
+              : {}),
           ...(opts.drivers !== undefined ? { drivers: opts.drivers } : {}),
           draw: opts.draw && i === opts.nets.length - 1,
           timeoutMs: opts.timeoutMs,
@@ -535,7 +543,7 @@ export async function startAnalysisJob(
     throw new Error('Invalid "includeLines": expected a boolean.');
   }
 
-  const { stored } = await readCurrentProjectConfig();
+  const { stored, boardInfo } = await readCurrentProjectConfig();
 
   if (rawKind === 'hf') {
     if (req.net !== undefined && req.nets !== undefined) {
@@ -561,12 +569,13 @@ export async function startAnalysisJob(
       );
     }
 
-    const speedHz =
+    const explicitSpeedHz =
       req.speedHz !== undefined
         ? parseSpeedHzInput(req.speedHz, 'speedHz')
         : req.speed !== undefined
           ? parseSpeedHzInput(req.speed, 'speed')
-          : stored.hf.speedHz;
+          : undefined;
+    const configSpeedHz = stored.hf.speedHz;
     const drivers = parseDrivers(req) ?? (stored.hf.drivers ? [...stored.hf.drivers] : undefined);
     const draw = req.draw ?? stored.hf.draw;
     const timeoutMs = req.timeoutMs !== undefined ? parseTimeoutMsInput(req.timeoutMs) : stored.hf.timeoutMs;
@@ -587,10 +596,16 @@ export async function startAnalysisJob(
     log(`mcp.rcp.startAnalysis: started HF job ${job.jobId} (${nets.join(', ')})`);
 
     if (nets.length === 1) {
+      const hasBoardInfoSpeed = netInfo(boardInfo, nets[0])?.speedHz !== undefined;
+      const useConfigSpeed = explicitSpeedHz === undefined && !hasBoardInfoSpeed && configSpeedHz !== undefined;
       void runSingleHfJob(job, host, {
         kind: 'hf',
         net: nets[0],
-        ...(speedHz !== undefined ? { speedHz } : {}),
+        ...(explicitSpeedHz !== undefined
+          ? { speedHz: explicitSpeedHz }
+          : useConfigSpeed
+            ? { speedHz: configSpeedHz, speedSource: 'config' as const }
+            : {}),
         ...(drivers !== undefined ? { drivers } : {}),
         draw,
         timeoutMs,
@@ -599,7 +614,9 @@ export async function startAnalysisJob(
     } else {
       void runBatchHfJob(job, host, {
         nets,
-        ...(speedHz !== undefined ? { speedHz } : {}),
+        ...(explicitSpeedHz !== undefined ? { explicitSpeedHz } : {}),
+        ...(configSpeedHz !== undefined ? { configSpeedHz } : {}),
+        boardInfo,
         ...(drivers !== undefined ? { drivers } : {}),
         draw,
         timeoutMs,

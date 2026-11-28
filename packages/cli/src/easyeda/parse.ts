@@ -210,16 +210,23 @@ function buildStackupDetailed(
     if (isFinite(id)) layerById.set(id, r);
   }
   const activeLayers = [...layerById.values()].filter((r) => num(r.status, 1) & 1);
-  // Preserve LAYER_PHYS file order: real EasyEDA exports list the stack top-to-bottom
-  // (e.g. 3,7,5,1,361,15,362,16,363,2,6,8,4). The trailing constant after isKeepIsland is not a zIndex.
+  // Preserve LAYER_PHYS file order: epro2 object records also carry zIndex, while epro3 array
+  // records have no zIndex and list the stack top-to-bottom (e.g. 3,7,5,1,361,15,362,16,363,2,6,8,4).
   const physOrdered: Array<{ id: number; phys: Rec }> = [];
+  const physIndex = new Map<number, number>();
   const phys = new Map<number, Rec>();
   for (const r of recs) {
     if (r.type !== 'LAYER_PHYS') continue;
     const id = recId(r);
-    if (!isFinite(id) || phys.has(id)) continue;
+    if (!isFinite(id)) continue;
     phys.set(id, r);
-    physOrdered.push({ id, phys: r });
+    const prev = physIndex.get(id);
+    if (prev !== undefined) {
+      physOrdered[prev] = { id, phys: r };
+    } else {
+      physIndex.set(id, physOrdered.length);
+      physOrdered.push({ id, phys: r });
+    }
   }
 
   const top = activeLayers.find((l) => l.layerType === 'TOP') ?? { type: 'LAYER', id: String(LAYER_TOP), layerType: 'TOP', layerName: 'Top Layer' };
@@ -245,18 +252,45 @@ function buildStackupDetailed(
 
   const topId = recId(top);
   const bottomId = recId(bottom);
+
+  // 1. epro2 object-form LAYER_PHYS carries distinct zIndex values (e.g. 1000..9000): sort by zIndex.
+  const zOf = (p: Rec): number => {
+    const z = num(p.zIndex, NaN);
+    return isFinite(z) ? z : NaN;
+  };
+  const topPhys = phys.get(topId);
+  const bottomPhys = phys.get(bottomId);
+  const topZ = topPhys ? zOf(topPhys) : NaN;
+  const bottomZ = bottomPhys ? zOf(bottomPhys) : NaN;
+  const betweenZ =
+    isFinite(topZ) && isFinite(bottomZ) && topZ !== bottomZ
+      ? physOrdered
+          .filter((e) => {
+            const z = zOf(e.phys);
+            return isFinite(z) && (topZ < bottomZ ? z >= topZ && z <= bottomZ : z <= topZ && z >= bottomZ);
+          })
+          .sort((a, b) => (topZ < bottomZ ? zOf(a.phys) - zOf(b.phys) : zOf(b.phys) - zOf(a.phys)))
+      : [];
+  const distinctZCount = new Set(betweenZ.map((e) => zOf(e.phys))).size;
+  const fromPhysZ =
+    betweenZ.length >= 3 &&
+    distinctZCount === betweenZ.length &&
+    betweenZ.slice(1, -1).some((e) => isDielectricPhys(e.id, e.phys));
+
+  // 2. epro3 array-form LAYER_PHYS has no zIndex: use LAYER_PHYS record order between Top and Bottom inclusive.
   const topPhysIdx = physOrdered.findIndex((e) => e.id === topId);
   const bottomPhysIdx = physOrdered.findIndex((e) => e.id === bottomId);
   const fromPhysOrder =
+    !fromPhysZ &&
     topPhysIdx >= 0 &&
     bottomPhysIdx > topPhysIdx &&
     physOrdered.slice(topPhysIdx + 1, bottomPhysIdx).some((e) => isDielectricPhys(e.id, e.phys));
 
-  if (fromPhysOrder) {
-    // Prefer LAYER_PHYS record order: copper + dielectrics between Top and Bottom inclusive.
+  if (fromPhysZ || fromPhysOrder) {
     orderedByPhys = true;
+    const physSlice = fromPhysZ ? betweenZ : physOrdered.slice(topPhysIdx, bottomPhysIdx + 1);
     seq = [];
-    for (const { id, phys: p } of physOrdered.slice(topPhysIdx, bottomPhysIdx + 1)) {
+    for (const { id, phys: p } of physSlice) {
       const copper = activeCopperById.get(id);
       if (copper) {
         seq.push({ kind: 'copper', id, name: copperName(copper, id), phys: p });

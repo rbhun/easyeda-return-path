@@ -22,9 +22,16 @@ export function uniqueNets(nets: string[]): string[] {
   return nets.filter((n) => !seen.has(netKey(n)) && !!seen.add(netKey(n)));
 }
 
+/** Net hygiene warning for nets that differ only in letter case. */
+export function formatCaseHygieneWarning(spelt: string[]): string {
+  const list = spelt.length > 1 ? `${spelt.slice(0, -1).join(', ')} and ${spelt[spelt.length - 1]}` : (spelt[0] ?? '');
+  return `Net hygiene: nets ${list} differ only in case; probably merged by EasyEDA, rename for clarity.`;
+}
+
 /**
  * Gives every primitive of a net the same spelling: the one most of its primitives use (the first
- * seen on a tie), and a warning naming the spellings that were joined. Changes `board` in place.
+ * seen on a tie), and a net-hygiene warning naming the spellings that differ only in case.
+ * Changes `board` in place.
  */
 export function unifyNetCase(board: Board): Board {
   const prims: { net: string }[] = [...board.tracks, ...board.vias, ...board.pads, ...board.pours];
@@ -42,7 +49,7 @@ export function unifyNetCase(board: Board): Board {
     const best = names.reduce((a, b) => (b[1] > a[1] ? b : a))[0];
     canon.set(k, best);
     const spelt = names.map(([n]) => n);
-    board.warnings.push(`Nets ${spelt.slice(0, -1).join(', ')} and ${spelt[spelt.length - 1]} differ only in letter case; EasyEDA takes them as one net, analysed as ${best}.`);
+    board.warnings.push(formatCaseHygieneWarning(spelt));
   }
   if (!canon.size) return board;
   const fix = (n: string) => (n && canon.get(netKey(n))) || n;

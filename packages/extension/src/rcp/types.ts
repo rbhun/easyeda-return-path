@@ -6,6 +6,7 @@ export type FindingSeverity = 'error' | 'warning' | 'info';
 
 export type FindingKind =
   | 'no_reference_plane'
+  | 'domain_crossing'
   | 'plane_split_crossing'
   | 'plane_void'
   | 'near_plane_edge'
@@ -32,7 +33,8 @@ export interface Finding {
 export interface CheckRules {
   /**
    * Reference-plane net names (case-insensitive).
-   * When null or empty, all ground nets (GND, AGND, PGND, 48V_PGND, VSS, etc.) with pours/planes are used.
+   * When null or empty, defaults to BoardInfo `reference` for the net if set, else the ground net
+   * of the driver's ground pin, falling back to all ground pours only when no driver ground pin exists.
    */
   referenceNets: string[] | null;
   /** Maximum distance (mm) from a layer-changing signal via to a valid return/stitching via. */
@@ -122,6 +124,9 @@ export interface CheckNetReplyData {
   unit: 'mm';
   skipped?: boolean;
   reason?: string;
+  /** False when live pour fills on relevant layers are misplaced above the offset threshold. */
+  assessed?: boolean;
+  notAssessedReason?: string;
   segmentsChecked: number;
   viasChecked: number;
   referenceNetsUsed: string[];
@@ -181,12 +186,19 @@ export interface ProbePour {
   /** This pour's copper as checkNet uses it. */
   inDecoded: boolean;
   outlineBBox: ProbeBBox | null;
+  effectiveOutlineBBox?: ProbeBBox | null;
   rawBBox: ProbeBBox | null;
   scaledBBox: ProbeBBox | null;
-  /** Scaled-fill centre minus outline centre. */
+  /** Scaled-fill centre minus effective-outline centre. */
   centerShiftMm: { x: number; y: number } | null;
   /** Scaled bbox minus outline bbox. A translation moves all four the same way; an inset grows min and shrinks max. */
   bboxDeltaMm: { minX: number; minY: number; maxX: number; maxY: number } | null;
+  /** Maximum distance (mm) the scaled fill protrudes outside the pour/board outline. */
+  protrusionMm?: number | null;
+  /** Number of other-net via/pad centers inside the outline that fall inside the scaled fill. */
+  shortedObstacles?: number;
+  /** True when the computed fill exceeds the pour alignment threshold and cannot be trusted. */
+  misplaced?: boolean;
   ringsTruncated?: boolean;
   rings: ProbeRing[];
   note: string;

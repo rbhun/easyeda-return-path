@@ -4,7 +4,15 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { rect, union, type Path, type Paths } from '@returnpath/core';
-import { MAX_REPLY_BYTES, RCP_TOPICS, registerRcpServices, resetRcpServiceState } from '../src/rcp/service.js';
+import {
+  checkStalePublicBusHandler,
+  getServiceStatus,
+  MAX_REPLY_BYTES,
+  RCP_TOPICS,
+  registerRcpServices,
+  resetRcpServiceState,
+  unregisterRcpServices,
+} from '../src/rcp/service.js';
 import type {
   AnalysisJobReplyData,
   CheckNetReplyData,
@@ -373,7 +381,9 @@ test('mcp.rcp.checkNet keeps a trace on a copper island inside a pour hole off p
   assert.ok(reply.data.segmentsChecked >= 1);
   const voids = reply.data.findings.filter((f) => f.kind === 'plane_void');
   assert.equal(voids.length, 0, voids.map((f) => `${f.lengthMm} ${f.detail}`).join('; '));
-  assert.ok(reply.data.warnings?.some((w) => /pouredScale k=1/.test(w) && /outline bbox/.test(w) && /raw fill bbox/.test(w) && /scaled fill bbox/.test(w)));
+  assert.notEqual(reply.data.assessed, false);
+  // Properly aligned pour fills do not emit false-alarm pouredScale warnings.
+  assert.ok(!reply.data.warnings?.some((w) => /pouredScale/.test(w)));
 });
 
 test('mcp.rcp.probeCopper reports the island as GND and the hole around it as empty', async () => {
@@ -710,6 +720,141 @@ test('when getStackup returns copper layers without dielectrics, mcp.rcp.info fa
     assert.deepEqual(
       reply.data.stackup.filter((s) => s.type === 'dielectric').map((s) => s.thicknessMm),
       [0.191, 1.118, 0.191],
+    );
+  }
+});
+
+test('Item 1: unregisterRcpServices cancels bus tasks and checkStalePublicBusHandler warns on older version', async () => {
+  resetRcpServiceState();
+  const cancelled: string[] = [];
+  let infoVersion = '0.1.92';
+  (globalThis as unknown as Record<string, unknown>).eda = {
+    sys_MessageBus: {
+      rpcServicePublic: (topic: string) => ({
+        cancel: () => {
+          cancelled.push(topic);
+        },
+      }),
+      rpcCallPublic: async (topic: string) => {
+        if (topic === 'mcp.rcp.info') return { ok: true, data: { version: infoVersion } };
+        throw new Error('unexpected topic');
+      },
+    },
+  };
+
+  registerRcpServices();
+  assert.ok(getServiceStatus().registeredAt);
+
+  const warn = await checkStalePublicBusHandler(1000);
+  assert.ok(warn && /0\.1\.92/.test(warn) && /Restart EasyEDA/i.test(warn), String(warn));
+  assert.equal(getServiceStatus().staleBusWarning, warn);
+
+  // When current version answers, no stale warning is returned.
+  infoVersion = getServiceStatus().version;
+  const ok = await checkStalePublicBusHandler(1000);
+  assert.equal(ok, null);
+  assert.equal(getServiceStatus().staleBusWarning, null);
+
+  // Unregistering cancels every rpcServicePublic task handle.
+  unregisterRcpServices();
+  assert.equal(getServiceStatus().registeredAt, null);
+  assert.equal(cancelled.length, RCP_TOPICS.length);
+});
+
+test('Item 2: misplaced live pour fill (>0.5 mm offset) marks checkNet not assessed and probeCopper flags misplaced', async () => {
+  const env = installMockEda({ pouredUnitMil: 10 });
+  // Shift the computed fill 7.3 mm to the right of its pour outline (like GND POUR5 Bottom).
+  const shiftedFill = rect(27.3, 20, 38, 30);
+  const edaObj = (globalThis as unknown as { eda: Record<string, Record<string, unknown>> }).eda;
+  edaObj.pcb_PrimitivePoured.get = async () => ({
+    getState_PrimitiveId: () => 'POURED_SHIFTED',
+    getState_PourPrimitiveId: () => 'POUR_GND_BOT',
+    getState_Layer: () => 2,
+    getState_PourFills: () => [{ fill: true, path: { getSource: () => [ringToSource(shiftedFill, 10)] } }],
+  });
+
+  const reply = await env.call<CheckNetReplyData>('mcp.rcp.checkNet', { net: 'USB_DP' });
+  assert.equal(reply.ok, true);
+  if (reply.ok) {
+    assert.equal(reply.data.assessed, false);
+    assert.ok(reply.data.notAssessedReason && /POUR_GND_BOT|GND_BOT/.test(reply.data.notAssessedReason));
+    assert.equal(reply.data.findings.length, 0);
+  }
+
+  const probe = await env.call<ProbeCopperReply>('mcp.rcp.probeCopper', { layer: 2, x: 20, y: 20, radiusMm: 1 });
+  assert.equal(probe.ok, true);
+  if (probe.ok) {
+    const p = probe.data.pours.find((x) => x.id === 'POUR_GND_BOT');
+    assert.ok(p);
+    assert.equal(p.misplaced, true);
+    assert.ok((p.protrusionMm ?? 0) > 7);
+  }
+});
+
+test('Item 2: properly aligned live pour clipped by board outline (large raw outline shift, 0 protrusion) assesses without false warning', async () => {
+  const env = installMockEda({ pouredUnitMil: 10 });
+  // Oversized pour outline extends 10 mm to the right past the board outline (x in [0, 40]);
+  // the real computed fill is cleanly clipped inside the board outline (center shifted by 5 mm vs raw outline, 0 protrusion).
+  const edaObj = (globalThis as unknown as { eda: Record<string, Record<string, unknown>> }).eda;
+  const boardOutlinePoly = rect(20, 20, 40, 32); // x in [0, 40], y in [4, 36]
+  const oversizedPourOutline = rect(25, 20, 50, 30); // x in [0, 50], y in [5, 35]
+  const clippedFill = rect(20, 20, 38, 30); // x in [1, 39], y in [5, 35]
+  edaObj.pcb_PrimitivePolyline = {
+    getAll: async () => [
+      {
+        getState_PrimitiveId: () => 'OUTLINE_1',
+        getState_Layer: () => 11,
+        getState_Polygon: () => ({ getSource: () => [ringToSource(boardOutlinePoly, 1)] }),
+      },
+    ],
+  };
+  edaObj.pcb_PrimitivePour.getAll = async () => [
+    {
+      getState_PrimitiveId: () => 'POUR_GND_BOT',
+      getState_PourName: () => 'POUR5',
+      getState_Net: () => 'GND',
+      getState_Layer: () => 2,
+      getState_PourPriority: () => 0,
+      getState_ComplexPolygon: () => ({ getSource: () => [ringToSource(oversizedPourOutline, 1)] }),
+    },
+  ];
+  edaObj.pcb_PrimitivePoured.get = async () => ({
+    getState_PrimitiveId: () => 'POURED_CLIPPED',
+    getState_PourPrimitiveId: () => 'POUR_GND_BOT',
+    getState_Layer: () => 2,
+    getState_PourFills: () => [{ fill: true, path: { getSource: () => [ringToSource(clippedFill, 10)] } }],
+  });
+
+  const reply = await env.call<CheckNetReplyData>('mcp.rcp.checkNet', {
+    net: 'USB_DP',
+    rules: { planeEdgeClearanceFactor: 0 },
+  });
+  assert.equal(reply.ok, true);
+  if (reply.ok) {
+    assert.notEqual(reply.data.assessed, false);
+    assert.ok(!reply.data.warnings?.some((w) => /pouredScale|misplaced/i.test(w)), String(reply.data.warnings));
+  }
+
+  const probe = await env.call<ProbeCopperReply>('mcp.rcp.probeCopper', { layer: 2, x: 20, y: 20, radiusMm: 1 });
+  assert.equal(probe.ok, true);
+  if (probe.ok) {
+    const p = probe.data.pours.find((x) => x.id === 'POUR_GND_BOT');
+    assert.ok(p);
+    assert.equal(p.misplaced, false);
+    assert.equal(p.protrusionMm, 0);
+  }
+});
+
+test('Item 5: case-only net name variants emit net-hygiene warning in mcp.rcp.checkNet', async () => {
+  const env = installMockEda({
+    extraLines: [{ id: 'L_LOWER', net: 'gnd', layer: 1, a: { x: 2, y: 30 }, b: { x: 8, y: 30 } }],
+  });
+  const reply = await env.call<CheckNetReplyData>('mcp.rcp.checkNet', { net: 'USB_DP' });
+  assert.equal(reply.ok, true);
+  if (reply.ok) {
+    assert.ok(
+      reply.data.warnings?.some((w) => /Net hygiene: nets GND and gnd differ only in case; probably merged by EasyEDA, rename for clarity\./.test(w)),
+      String(reply.data.warnings),
     );
   }
 });

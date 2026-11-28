@@ -133,7 +133,7 @@ console.log(`\n${net}: ${analysis.findings.length} finding(s)`);
 const kind = classifySignal(net, board.pads.filter((p) => p.net === net).map((p) => p.pinName)) ?? GENERIC;
 const hz = values.speed ? parseHz(values.speed) : kind.speeds[kind.dflt].hz;
 if (values.speed && !hz) console.warn(`warning: --speed ${values.speed} is not a frequency (try 400k, 12MHz or 115200)`);
-if (hz) console.log(`  ${summariseSignal(net, kind, hz, board.tracks.filter((t) => t.net === net).reduce((s, t) => s + Math.hypot(t.b.x - t.a.x, t.b.y - t.a.y), 0)).message}${values.speed ? '' : ' (usual speed; pass --speed to set it)'}`);
+    if (hz) console.log(`  ${summariseSignal(net, kind, hz, board.tracks.filter((t) => t.net === net).reduce((s, t) => s + Math.hypot(t.b.x - t.a.x, t.b.y - t.a.y), 0), { assumed: !values.speed }).message}${values.speed ? '' : ' (pass --speed to set it)'}`);
 for (const f of analysis.findings) console.log(`  [${f.severity}] ${f.message}`);
 
 function report(b: Board, a: Analysis) {

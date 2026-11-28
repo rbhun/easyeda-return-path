@@ -3,13 +3,17 @@ import {
   buildReferenceCopper,
   dist,
   distPointSeg,
+  driverGroundNets,
   isGroundNet,
+  netInfo,
   netKey,
+  parseReferenceNets,
   Polyline,
   splitIslands,
   MULTI_LAYER,
   type BBox,
   type Board,
+  type BoardInfo,
   type CopperLayer,
   type Path,
   type Paths,
@@ -28,12 +32,35 @@ import {
   type PartialCheckRules,
 } from './types.js';
 
+/** Maximum tolerated pour-fill protrusion (mm) outside its effective outline before marking the pour misplaced. */
+export const POUR_OFFSET_THRESHOLD_MM = 0.5;
+
 export interface CheckPad {
   id: string;
   net: string;
   layer: number;
   at: Pt;
   holeDiameter: number;
+  componentId?: string;
+  pinName?: string;
+}
+
+export interface CheckComponent {
+  id: string;
+  designator: string;
+  padIds: string[];
+}
+
+export interface MisplacedPourInfo {
+  id: string;
+  name: string;
+  net: string;
+  layer: number;
+  scale: number | null;
+  protrusionMm: number;
+  centerShiftMm: { x: number; y: number } | null;
+  shortedObstacles: number;
+  reason: string;
 }
 
 export interface CheckBoardInput {
@@ -41,8 +68,13 @@ export interface CheckBoardInput {
   tracks: Track[];
   vias: Via[];
   pads?: CheckPad[];
+  components?: CheckComponent[];
   /** Copper polygons by copper layer id, then net name. */
   copperByLayer: Map<number, Map<string, Paths>>;
+  /** BoardInfo overrides (per-net reference net, driver parts, etc.). */
+  boardInfo?: BoardInfo;
+  /** Live pours whose computed fills are misplaced above the offset threshold. */
+  misplacedPours?: MisplacedPourInfo[];
   warnings?: string[];
 }
 
@@ -50,6 +82,9 @@ export interface CheckNetResult {
   net: string;
   skipped?: boolean;
   reason?: string;
+  /** False when live pour fills on layers relevant to this net are misplaced above the offset threshold. */
+  assessed?: boolean;
+  notAssessedReason?: string;
   segmentsChecked: number;
   viasChecked: number;
   referenceNetsUsed: string[];
@@ -653,15 +688,18 @@ function analyzeChain(
     if (r.status === 'other_pour') {
       if (r.lengthMm >= rules.minSegmentLengthMm) {
         const refList = referenceNetsUsed.length ? referenceNetsUsed.join(', ') : 'none';
+        const isOtherGroundDomain = Boolean(r.net && isGroundNet(r.net));
         out.push({
           severity: 'error',
-          kind: 'no_reference_plane',
+          kind: isOtherGroundDomain ? 'domain_crossing' : 'no_reference_plane',
           net,
           layerId: chain.layerId,
           referenceLayerId: r.refLayerId,
           at: { x: round3(mid.x), y: round3(mid.y) },
           lengthMm: round3(r.lengthMm),
-          detail: `Trace runs ${round3(r.lengthMm)} mm over non-reference pour ${r.net} on ${layerLabel(r.refLayerId)} (configured reference nets: ${refList}).`,
+          detail: isOtherGroundDomain
+            ? `Trace runs ${round3(r.lengthMm)} mm over a different ground domain (${r.net}) on ${layerLabel(r.refLayerId)} (expected reference: ${refList}) — ground domain crossing.`
+            : `Trace runs ${round3(r.lengthMm)} mm over non-reference pour ${r.net} on ${layerLabel(r.refLayerId)} (configured reference nets: ${refList}).`,
           primitiveIds: ids,
           startPt,
           endPt,
@@ -975,6 +1013,7 @@ const SEVERITY_RANK: Record<FindingSeverity, number> = { error: 0, warning: 1, i
 function mergeAdjacentFindings(raw: RawFinding[]): Finding[] {
   const mergeableKinds = new Set<FindingKind>([
     'no_reference_plane',
+    'domain_crossing',
     'plane_split_crossing',
     'plane_void',
     'near_plane_edge',
@@ -1043,6 +1082,7 @@ function mergeAdjacentFindings(raw: RawFinding[]): Finding[] {
 export function summarizeFindings(findings: Finding[]): CheckNetSummary {
   const byKind: Record<FindingKind, number> = {
     no_reference_plane: 0,
+    domain_crossing: 0,
     plane_split_crossing: 0,
     plane_void: 0,
     near_plane_edge: 0,
@@ -1103,22 +1143,43 @@ export function checkNetGeometry(
 
   const refNetKeys = new Set<string>();
   const referenceNetsUsed: string[] = [];
+  const addRefNet = (rn: string) => {
+    const k = netKey(rn);
+    if (!refNetKeys.has(k)) {
+      refNetKeys.add(k);
+      referenceNetsUsed.push(allPourNets.get(k) ?? rn);
+    }
+  };
+
+  const infoNet = input.boardInfo ? netInfo(input.boardInfo, canonicalNet) : undefined;
+  const boardInfoRefs = parseReferenceNets(infoNet?.reference, allPourNets.values());
+
   if (rules.referenceNets && rules.referenceNets.length > 0) {
-    for (const rn of rules.referenceNets) {
-      const k = netKey(rn);
-      if (!refNetKeys.has(k)) {
-        refNetKeys.add(k);
-        referenceNetsUsed.push(allPourNets.get(k) ?? rn);
-      }
-    }
+    for (const rn of rules.referenceNets) addRefNet(rn);
+  } else if (boardInfoRefs.length > 0) {
+    for (const rn of boardInfoRefs) addRefNet(rn);
   } else {
-    for (const [k, name] of allPourNets) {
-      if (isGroundNet(name)) {
-        refNetKeys.add(k);
-        referenceNetsUsed.push(name);
+    // Default reference domain: the ground net of the driver's ground pin.
+    const driverGround =
+      input.components?.length && input.pads?.length
+        ? driverGroundNets({ components: input.components, pads: input.pads }, canonicalNet, infoNet?.driver?.parts)
+        : { nets: [], drivers: [] };
+    if (driverGround.nets.length > 0) {
+      for (const rn of driverGround.nets) addRefNet(rn);
+    } else {
+      for (const [k, name] of allPourNets) {
+        if (isGroundNet(name)) {
+          refNetKeys.add(k);
+          referenceNetsUsed.push(name);
+        }
+      }
+      referenceNetsUsed.sort();
+      if (referenceNetsUsed.length > 1) {
+        warnings.push(
+          `No driver ground pin found for ${canonicalNet}; using all ground pours (${referenceNetsUsed.join(', ')}). Set the net's reference in BoardInfo to enforce a single ground domain.`,
+        );
       }
     }
-    referenceNetsUsed.sort();
   }
 
   // Index islands per copper layer.
@@ -1128,9 +1189,37 @@ export function checkNetGeometry(
     islandsByLayer.set(layer.id, indexLayerIslands(layer.id, input.copperByLayer.get(layer.id), refNetKeys));
   }
 
+  // Do not report 0 findings over misplaced live pour fills on layers relevant to this net.
+  const usedLayers = [...new Set(netTracks.map((t) => t.layer))];
+  const relevantLayers = new Set<number>(usedLayers);
+  for (const layerId of usedLayers) {
+    for (const adj of adjacentLayersFor(input.stackup, layerId, islandsByLayer)) {
+      relevantLayers.add(adj.layerId);
+    }
+  }
+  const affectingMisplaced = (input.misplacedPours ?? []).filter((p) => relevantLayers.has(p.layer));
+  if (affectingMisplaced.length > 0) {
+    const details = affectingMisplaced
+      .map((p) => `${layerNames.get(p.layer) ?? `Layer ${p.layer}`} ("${p.name}", ${p.net}: ${p.reason})`)
+      .join('; ');
+    const notAssessedReason = `Net ${canonicalNet} not assessed: live pour fill is misplaced above the ${POUR_OFFSET_THRESHOLD_MM} mm threshold on ${details}. Rebuild copper or inspect with mcp.rcp.probeCopper.`;
+    if (!warnings.includes(notAssessedReason)) warnings.push(notAssessedReason);
+    return {
+      net: canonicalNet,
+      assessed: false,
+      notAssessedReason,
+      segmentsChecked: netTracks.length,
+      viasChecked: netVias.length,
+      referenceNetsUsed,
+      rulesApplied: rules,
+      summary: summarizeFindings([]),
+      findings: [],
+      warnings,
+    };
+  }
+
   // Analyze trace chains per signal layer.
   const rawFindings: RawFinding[] = [];
-  const usedLayers = [...new Set(netTracks.map((t) => t.layer))];
   for (const layerId of usedLayers) {
     const adjLayers = adjacentLayersFor(input.stackup, layerId, islandsByLayer);
     const chains = buildChainsForLayer(layerId, netTracks);
