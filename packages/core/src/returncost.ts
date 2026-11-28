@@ -951,12 +951,15 @@ export function* solveReturnCost(board: Board, signal: string, ref: Map<number, 
       let cover = -1;
       let coverZ = Infinity;
       const viaHop = hopBetweenVias(board, prev, wp);
+      const nearestDz = Math.min(...layers.map((l) => Math.abs(l.z - z)));
       for (let li = 0; li < layers.length; li++) {
         const sheet = sheets.get(layers[li].id) ?? [];
-        // Skip antipads only on a via-to-via hop; a single via end (e.g. Top stub) must not open
-        // cover a plane and pull the return off the ground-via path beside a meander.
+        // Antipads at a via-to-via hop break the strict check. Only the plane nearest in z may then
+        // cover it open; a farther plane must cover strictly, else the search keeps the return on
+        // the trace's own layer around a slot. A single via end never opens cover.
         const on =
-          segmentOnCopper(sheet, prev, wp) || (viaHop && segmentOnCopperOpen(sheet, prev, wp));
+          segmentOnCopper(sheet, prev, wp) ||
+          (viaHop && Math.abs(layers[li].z - z) <= nearestDz + 1e-9 && segmentOnCopperOpen(sheet, prev, wp));
         if (!on) continue;
         const dz = Math.abs(layers[li].z - z);
         if (dz < coverZ - 1e-9) {
