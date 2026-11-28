@@ -102,7 +102,7 @@
 	"No board info for ${1} yet: the file has the column headers only.": "${1} 还没有电路板信息：文件只有列标题。",
 	"Board info of ${1} saved as ${2}.": "${1} 的电路板信息已保存为 ${2}。",
 	"board info": "电路板信息",
-	"Nets to check and each one's speed (bit rate or clock frequency), prefilled from the board info or with the usual speed of its kind. Tick several, or Select all. More than ${1} nets: scores only, worst to best. The speed sets the edge time, which decides whether the trace acts as a transmission line. Recognised data lines come first; the selected net is ticked. A speed you change is saved to the board info.": "要检查的网络及各自的速率（比特率或时钟频率），按电路板信息预填，否则为该类型的常用速率。可勾选多个，或全选。超过 ${1} 个网络时只显示评分，从差到好。速率决定边沿时间，进而决定走线是否表现为传输线。已识别的数据线排在前面；所选网络已勾选。你修改的速率会保存到电路板信息。",
+	"Nets to check and each one's speed (bit rate or clock frequency), prefilled from the board info or with the usual speed of its kind. Tick several, or Select all. More than ${1} nets: scores only, worst to best. The speed sets the edge time, which decides whether the trace acts as a transmission line. Recognised data lines come first; the selected nets are ticked. A speed you change is saved to the board info.": "要检查的网络及各自的速率（比特率或时钟频率），按电路板信息预填，否则为该类型的常用速率。可勾选多个，或全选。超过 ${1} 个网络时只显示评分，从差到好。速率决定边沿时间，进而决定走线是否表现为传输线。已识别的数据线排在前面；所选网络已勾选。你修改的速率会保存到电路板信息。",
 	"kind ${1}": "类型 ${1}",
 	"diff partner ${1}": "差分对 ${1}",
 	"intended reference ${1}": "预定参考 ${1}",

@@ -8,7 +8,7 @@ import extensionConfig from '../extension.json' with { type: 'json' };
 import { boardInfo } from './board-info';
 import { initPublicBus, type ParsedDcRequest, type ParsedHfRequest, type PublicDcResult, type PublicHfResult, type PublicRunExecutor } from './bus';
 import { carriesCurrent, drawDc } from './dc-overlay';
-import { addPinNames, readBoard, selectedNet, selectedPart, type SelectedPart } from './eda-board';
+import { addPinNames, readBoard, selectedNet, selectedNets, selectedPart, type SelectedPart } from './eda-board';
 import { clearOverlay, drawAnalysis, leftoverOverlay, overlayNet, overlayState, replaceCheckMarkers, toggleOverlay } from './overlay';
 import { autoOpenPanel, clearReport, forwardCheckRedraw, forwardDropTrace, forwardOverlayCommand, initPanel, panelReady, openPanel, publishState, releaseOverlay, report, shareLastRun, sharedLastRun } from './panel';
 import { beginRun, boardSizes, cancelRunning, checkpoint, chosenRunFolder, endRun, guarded, log, logFileProblem, logFilePath, logStartup, readStored, recordResult, runFolderStatus, runSteps, savedLog, saveLogAs, setRunFolder as storeRunFolder, timed, toast, unwrittenRun, writeStored, writeUnwrittenRun } from './runner';
@@ -119,8 +119,8 @@ export async function showForSelectedTrace(): Promise<void> {
 
 /**
  * HF check: pick the net (recognised data lines first) and its speed. With fromSelection (the panel's
- * Selected trace), the selected net is checked at the usual speed of its kind, and a power rail goes
- * to the DC check without asking.
+ * Selected trace), every selected signal net is checked at the usual speed of its kind (more than ten:
+ * scores only, as in the HF multi-select); a lone power rail goes to the DC check without asking.
  */
 export async function runReturnPath(ask: Ask, fromSelection = false): Promise<void> {
 	const title = t('Return path');
@@ -132,26 +132,31 @@ export async function runReturnPath(ask: Ask, fromSelection = false): Promise<vo
 			await focusOn(part, ask, command);
 			return;
 		}
-		const selected = await selectedNet();
-		log(`${command} (v${extensionConfig.version}), selected net ${selected ?? 'none'}`);
+		const selected = await selectedNets();
+		log(`${command} (v${extensionConfig.version}), selected net${selected.length === 1 ? '' : 's'} ${selected.length ? selected.join(', ') : 'none'}`);
 		if (fromSelection) {
-			if (!selected) {
+			if (!selected.length) {
 				recordResult('outcome', 'nothing selected');
 				eda.sys_Dialog.showInformationMessage(t('Select a track, via or pad of the net to analyse.'), title);
 				return;
 			}
-			await hfFor(selected, ask, { dcWithoutAsking: true });
+			if (selected.length === 1) {
+				await hfFor(selected[0], ask, { dcWithoutAsking: true });
+				return;
+			}
+			await selectedTraceBatch(selected, ask);
 			return;
 		}
+		const one = selected[0];
 		// A selected ground or supply net is turned away (with the DC view offered) before the board is read.
-		if (selected && !hfApplicability({ pours: [] }, selected).ok) {
-			await hfFor(selected, ask);
+		if (one && !hfApplicability({ pours: [] }, one).ok) {
+			await hfFor(one, ask);
 			return;
 		}
 		const board = await timed('read board', readBoard, boardSizes);
 		await addPinNames(board);
-		if (selected && !hfApplicability(board, selected).ok) {
-			await hfFor(selected, ask, { board });
+		if (one && !hfApplicability(board, one).ok) {
+			await hfFor(one, ask, { board });
 			return;
 		}
 		const bi = await boardInfo();
@@ -161,9 +166,9 @@ export async function runReturnPath(ask: Ask, fromSelection = false): Promise<vo
 			if (!chosen?.length)
 				return undefined;
 			if (chosen.length === 1) {
-				const one = chosen[0];
-				const d = await chooseDrivers(board, one.net, a, bi.info);
-				return [{ ...one, drivers: d.drivers, answered: d.answered }];
+				const first = chosen[0];
+				const d = await chooseDrivers(board, first.net, a, bi.info);
+				return [{ ...first, drivers: d.drivers, answered: d.answered }];
 			}
 			// Several nets: use board-info / guessed drivers; do not ask once per net.
 			return chosen.map(c => ({ ...c, drivers: driversQuiet(board, c.net, bi.info) }));
@@ -191,6 +196,34 @@ export async function runReturnPath(ask: Ask, fromSelection = false): Promise<vo
 		await ask.close();
 		await hfBatch(picks.map(p => ({ net: p.net, hz: p.hz, drivers: p.drivers })), board, info);
 	}).finally(ask.close);
+}
+
+/**
+ * Selected trace with several nets on the canvas: every HF-applicable one at its usual speed, same
+ * scores-only rule as ticking more than ten in the HF check. A selection of only rails/grounds
+ * falls through to the first net's usual Selected-trace path.
+ */
+async function selectedTraceBatch(selected: string[], ask: Ask): Promise<void> {
+	const board = await timed('read board', readBoard, boardSizes);
+	await addPinNames(board);
+	const bi = await boardInfo();
+	const signal = uniqueNets(selected.map(n => resolveNet(board, n))).filter(n => hfApplicability(board, n).ok);
+	if (!signal.length) {
+		await hfFor(selected[0], ask, { board, dcWithoutAsking: true });
+		return;
+	}
+	if (signal.length === 1) {
+		await hfFor(signal[0], ask, { board, dcWithoutAsking: true, info: bi.info });
+		return;
+	}
+	const picks = signal.map((net) => {
+		const known = netInfo(bi.info, net);
+		const kind = kindOf(net, classifySignal(net, board.pads.filter(p => p.net === net).map(p => p.pinName)), known) ?? GENERIC;
+		const hz = known?.speedHz ?? kind.speeds[kind.dflt].hz;
+		return { net, hz, drivers: driversQuiet(board, net, bi.info) };
+	});
+	await ask.close();
+	await hfBatch(picks, board, bi.info);
 }
 
 /** Drivers from the board info or a confident guess; empty when neither settles it (no dialog). */
@@ -224,7 +257,7 @@ function infoLabel(n: NetInfo | undefined, kind: SignalKind | undefined): string
  * kind preselected. Board info wins: its kind, protocol and speed are used, and nets it calls power
  * or ground are left out. Several nets may be ticked (Select all); more than ten yield scores only.
  */
-async function chooseNet(board: Board, selected: string | undefined, ask: Ask, info: BoardInfo): Promise<{ net: string; hz: number; prefilledHz: number }[] | undefined> {
+async function chooseNet(board: Board, selected: string[], ask: Ask, info: BoardInfo): Promise<{ net: string; hz: number; prefilledHz: number }[] | undefined> {
 	const title = t('HF check');
 	const known = (net: string) => netInfo(info, net);
 	const cands = hfCandidates(board)
@@ -250,8 +283,8 @@ async function chooseNet(board: Board, selected: string | undefined, ask: Ask, i
 			speed: String(hz),
 		};
 	});
-	const dflt = cands.find(c => sameNet(c.net, selected))?.net ?? cands[0].net;
-	const picked = await ask.netSpeed(title, t('Nets to check and each one\'s speed (bit rate or clock frequency), prefilled from the board info or with the usual speed of its kind. Tick several, or Select all. More than ${1} nets: scores only, worst to best. The speed sets the edge time, which decides whether the trace acts as a transmission line. Recognised data lines come first; the selected net is ticked. A speed you change is saved to the board info.', String(HF_SCORES_ONLY_ABOVE)), options, dflt);
+	const dflt = cands.filter(c => selected.some(s => sameNet(c.net, s))).map(c => c.net);
+	const picked = await ask.netSpeed(title, t('Nets to check and each one\'s speed (bit rate or clock frequency), prefilled from the board info or with the usual speed of its kind. Tick several, or Select all. More than ${1} nets: scores only, worst to best. The speed sets the edge time, which decides whether the trace acts as a transmission line. Recognised data lines come first; the selected nets are ticked. A speed you change is saved to the board info.', String(HF_SCORES_ONLY_ABOVE)), options, dflt.length ? dflt : cands[0].net);
 	return picked?.map(p => ({ ...p, prefilledHz: prefill.get(p.net)! }));
 }
 

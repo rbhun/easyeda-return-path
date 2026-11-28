@@ -2,6 +2,13 @@
 
 Every change raises the patch number (`0.1.x`) and adds an entry here, newest first. The major and minor numbers change only when the owner declares a milestone; that entry's heading then ends with `- Milestone: <name>`. One version covers the whole repository: `packages/extension/extension.json` and every workspace `package.json` carry it, and the `.eext` file name includes it. `npm run check:version` checks this, and CI checks on pull requests that only the patch number went up (unless a milestone is declared).
 
+## [0.1.92] - 2026-11-28
+
+From Balazs: Selected trace with several nets selected on the canvas should check them all; more than ten stays scores only.
+
+- **Selected trace takes every selected net.** Several signal tracks, vias or pads on the canvas are checked together at each net's usual speed (or board-info speed), with no net or speed question. More than ten use the same scores-only result as the HF multi-select. A lone power rail still goes straight to the DC check.
+- **HF check ticks every selected net.** When the canvas already has several signal nets selected, the net table opens with those nets ticked.
+
 ## [0.1.91] - 2026-11-28
 
 From Balazs: the HF check's first table should take several nets, with Select all; more than ten only need the scores.

@@ -172,6 +172,72 @@ test('more than ten nets: scores only, worst to best, no findings text', async (
 	assert.equal(mock.markers.length, 0, 'no overlay when scores only');
 });
 
+function withDataNet(b: ReturnType<typeof demoBoard>) {
+	for (const t of [...b.tracks]) {
+		if (t.net !== 'CLK')
+			continue;
+		b.tracks.push({ ...t, id: `data-${t.id}`, net: 'DATA' });
+	}
+	for (const p of [...b.pads]) {
+		if (p.net !== 'CLK')
+			continue;
+		b.pads.push({ ...p, id: `data-${p.id}`, net: 'DATA', number: `D${p.number}` });
+	}
+	if (!b.nets.includes('DATA'))
+		b.nets.push('DATA');
+	return b;
+}
+
+test('Selected trace with several nets selected checks them all, no net or speed question', async () => {
+	const b = withDataNet(demoBoard());
+	const mock = createMockEda(b, ['CLK', 'DATA']);
+	(globalThis as Record<string, unknown>).eda = mock.eda;
+	await ext.showForSelectedTrace();
+	assert.ok(!mock.wizardPages.some(p => p.kind === 'nets'), 'no net table');
+	assert.ok(!mock.dialogs.some(d => /Which part drives|Nets to check|Speed of/.test(d.prompt)), 'no driver, net or speed question');
+	assert.ok(mock.logs.some(l => /selected nets CLK, DATA/.test(l.message)));
+	const score = JSON.parse(String(mock.storage.get('hfReturnChecks') ?? '[]')) as { net: string; score: number }[];
+	assert.deepEqual(score.map(c => c.net).sort(), ['CLK', 'DATA']);
+	assert.match(mock.messages[0], /^Return paths: \d+\/100/);
+});
+
+test('Selected trace with more than ten nets: scores only, worst to best', async () => {
+	const b = demoBoard();
+	const names: string[] = [];
+	for (let i = 0; i < 11; i++) {
+		const net = `S${i}`;
+		names.push(net);
+		b.nets.push(net);
+		const y = 5 + i * 0.5;
+		b.tracks.push({ id: `t-${net}`, net, layer: b.stackup.copper[0].id, a: { x: 2, y }, b: { x: 20, y }, width: 0.2 });
+		b.pads.push(
+			{ id: `a-${net}`, net, layer: b.stackup.copper[0].id, number: '1', at: { x: 2, y }, shape: [], holeDiameter: 0, componentId: 'u1', pinName: 'OUT' },
+			{ id: `b-${net}`, net, layer: b.stackup.copper[0].id, number: '1', at: { x: 20, y }, shape: [], holeDiameter: 0, componentId: 'u2', pinName: 'IN' },
+		);
+	}
+	const mock = createMockEda(b, names);
+	(globalThis as Record<string, unknown>).eda = mock.eda;
+	await ext.showForSelectedTrace();
+	assert.ok(mock.logs.some(l => /11 nets \(scores only\)/.test(l.message)));
+	const lines = mock.messages[0].split('\n');
+	assert.match(lines[0], /^Return paths: \d+\/100/);
+	const scored = lines.slice(1).filter(l => /^S\d+: \d+\/100 /.test(l));
+	assert.equal(scored.length, 11);
+	const scores = scored.map(l => Number(/^S\d+: (\d+)/.exec(l)![1]));
+	assert.deepEqual(scores, [...scores].sort((a, b) => a - b), 'worst to best');
+	assert.ok(!lines.some(l => /finding\(s\)/.test(l)));
+	assert.equal(mock.markers.length, 0);
+});
+
+test('HF check ticks every net already selected on the canvas', async () => {
+	const b = withDataNet(demoBoard());
+	const mock = createMockEda(b, ['CLK', 'DATA'], [], d => d.dflt);
+	(globalThis as Record<string, unknown>).eda = mock.eda;
+	await ext.showReturnPath();
+	const pick = mock.wizardPages.find(p => p.kind === 'nets')!;
+	assert.deepEqual([...pick.value].sort(), ['CLK', 'DATA'], 'both selected nets are pre-ticked');
+});
+
 test('without the wizard window the net and its speed are asked in two system dialogs, with a typed speed', async () => {
 	const { wizardTimeouts } = await import('../src/wizard-window.ts');
 	const saved = wizardTimeouts.helloMs;

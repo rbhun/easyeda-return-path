@@ -51,7 +51,8 @@ export interface MockHost {
 }
 
 /** Answers every dialog with its default unless `answer` says otherwise. */
-export function createMockEda(board: Board, selectedNet: string, planeLayers: number[] = [], answer: (d: DialogCall) => unknown = d => d.dflt, host: MockHost = {}) {
+export function createMockEda(board: Board, selectedNet: string | string[], planeLayers: number[] = [], answer: (d: DialogCall) => unknown = d => d.dflt, host: MockHost = {}) {
+	const selectedNets = Array.isArray(selectedNet) ? selectedNet : selectedNet ? [selectedNet] : [];
 	const dialogs: { kind: string; prompt: string; options: string[]; dflt: unknown }[] = [];
 	// EasyEDA serves computed fills (clearances, keepouts and priorities applied); stand in for them
 	// with the core's own computation so pours without a stored fill still match the file pipeline.
@@ -349,8 +350,8 @@ export function createMockEda(board: Board, selectedNet: string, planeLayers: nu
 		},
 		pcb_SelectControl: {
 			getAllSelectedPrimitives: async () => selection
-				? selection.map(i => ({ getState_PrimitiveType: () => i.type, getState_PrimitiveId: () => i.id, getState_Net: () => board.pads.find(p => p.id === i.id)?.net }))
-				: [{ getState_Net: () => selectedNet }],
+				? selection.map(i => ({ getState_PrimitiveType: () => i.type, getState_PrimitiveId: () => i.id, getState_Net: () => board.pads.find(p => p.id === i.id)?.net ?? board.tracks.find(t => t.id === i.id)?.net ?? board.vias.find(v => v.id === i.id)?.net }))
+				: selectedNets.map(net => ({ getState_Net: () => net })),
 		},
 		pcb_Event: { addMouseEventListener: (id: string, _type: string, fn: (type: string, props: unknown[]) => void) => void mouseListeners.set(id, fn) },
 		pcb_Layer: {
