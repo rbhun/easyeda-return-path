@@ -1,6 +1,6 @@
 // Reads the open PCB through the EasyEDA Pro API into the core board model.
 // Almost every call used here is @beta, so all API access stays in this module and overlay.ts.
-import { planeFromDocument } from '@returnpath/cli/parse';
+import { planeFromDocument, stackupFromDocument } from '@returnpath/cli/parse';
 import { projectPinNames } from '@returnpath/cli/project';
 import { unzipSync } from 'fflate';
 import {
@@ -61,6 +61,7 @@ function unitToMm(unit: string | undefined): number {
 		case 'inch':
 		case 'in': return 25.4;
 		case 'um':
+		case 'µm':
 		case 'μm': return 0.001;
 		default: return 1;
 	}
@@ -297,13 +298,15 @@ export async function addPinNames(board: Board): Promise<number> {
 async function readStackup(warnings: string[]): Promise<Board['stackup']> {
 	const copper: CopperLayer[] = [];
 	const dielectrics: Dielectric[] = [];
+	const apiWarnings: string[] = [];
+	let missingDielectric = false;
 	let s: Awaited<ReturnType<typeof eda.pcb_Layer.getStackup>> | undefined;
 	if (typeof eda.pcb_Layer.getStackup === 'function') {
 		try {
 			s = await call('pcb_Layer.getStackup', () => eda.pcb_Layer.getStackup(), apiTimeouts.stackupMs);
 		}
 		catch (e) {
-			log(`read board: pcb_Layer.getStackup failed (${e instanceof Error ? e.message : String(e)}); using the layer list`, 'warn');
+			log(`read board: pcb_Layer.getStackup failed (${e instanceof Error ? e.message : String(e)}); checking document stackup records`, 'warn');
 		}
 	}
 	if (s?.layers) {
@@ -312,19 +315,51 @@ async function readStackup(warnings: string[]): Promise<Board['stackup']> {
 		let pending: Dielectric | undefined;
 		for (const l of [...s.layers].sort((a, b) => a.zIndex - b.zIndex)) {
 			if (l.kind === 'copper') {
-				if (copper.length)
+				if (copper.length) {
+					if (!pending)
+						missingDielectric = true;
 					dielectrics.push(pending ?? { name: 'unknown', thicknessMm: 0.2 });
-				copper.push({ id: l.layerId, name: l.layerName, index: copper.length, z, thicknessMm: copperMm(l.thickness * k, warnings) });
+				}
+				copper.push({ id: l.layerId, name: l.layerName, index: copper.length, z, thicknessMm: copperMm(l.thickness * k, apiWarnings) });
 				pending = undefined;
 			}
 			else if (l.kind === 'dielectric' && copper.length) {
 				const t = l.thickness * k;
-				z += t;
-				pending = pending
-					? { name: `${pending.name}+${l.layerName}`, thicknessMm: pending.thicknessMm + t, er: l.permittivity }
-					: { name: l.layerName, thicknessMm: t, er: l.permittivity, lossTangent: l.lossTangent };
+				if (t > 0) {
+					z += t;
+					pending = pending
+						? { name: `${pending.name}+${l.layerName}`, thicknessMm: pending.thicknessMm + t, er: l.permittivity }
+						: { name: l.layerName, thicknessMm: t, er: l.permittivity, lossTangent: l.lossTangent };
+				}
 			}
 		}
+	}
+	const completeFromApi = copper.length >= 2 && !missingDielectric && dielectrics.length === copper.length - 1;
+	if (completeFromApi) {
+		log(`read board: stackup from pcb_Layer.getStackup (${copper.map(c => c.name).join(' → ')}; h = ${dielectrics.map(d => `${d.thicknessMm.toFixed(3)} mm`).join(', ')})`);
+		warnings.push(...apiWarnings);
+		return { copper, dielectrics };
+	}
+	if (s?.layers) {
+		log(`read board: pcb_Layer.getStackup incomplete (${copper.length} copper, ${dielectrics.filter(d => d.name !== 'unknown').length} dielectric, unit=${s.unit ?? '?'}); checking document stackup records`, 'warn');
+	}
+	if (typeof eda.sys_FileManager?.getDocumentSource === 'function') {
+		try {
+			const text = await call('sys_FileManager.getDocumentSource (stackup)', () => eda.sys_FileManager.getDocumentSource());
+			const fromDoc = stackupFromDocument(text ?? '');
+			if (fromDoc && (fromDoc.hasDielectrics || (copper.length < 2 && fromDoc.orderedByPhys))) {
+				log(`read board: stackup from document LAYER_PHYS records (${fromDoc.stackup.copper.map(c => c.name).join(' → ')}; h = ${fromDoc.stackup.dielectrics.map(d => `${d.thicknessMm.toFixed(3)} mm`).join(', ')})`);
+				warnings.push(...fromDoc.warnings);
+				return fromDoc.stackup;
+			}
+		}
+		catch (e) {
+			log(`read board: document source not readable for stackup (${e instanceof Error ? e.message : String(e)})`, 'warn');
+		}
+	}
+	if (copper.length >= 2) {
+		warnings.push(...apiWarnings);
+		return { copper, dielectrics };
 	}
 	if (copper.length < 2) {
 		copper.length = 0;

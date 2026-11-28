@@ -2,6 +2,14 @@
 
 Every change raises the patch number (`0.1.x`) and adds an entry here, newest first. The major and minor numbers change only when the owner declares a milestone; that entry's heading then ends with `- Milestone: <name>`. One version covers the whole repository: `packages/extension/extension.json` and every workspace `package.json` carry it, and the `.eext` file name includes it. `npm run check:version` checks this, and CI checks on pull requests that only the patch number went up (unless a milestone is declared).
 
+## [0.1.95] - 2026-11-28
+
+From Balazs: on the 4-layer dongle, inner layers were parsed in file order instead of stackup order, putting every reference-plane finding against the wrong plane, and dielectrics in `LAYER_PHYS` (IDs 361–363) were ignored because there were no active `SUBSTRATE` `LAYER` records.
+
+- **Stackup order follows `LAYER_PHYS` `zIndex`.** The PCB parser orders copper layers and inter-layer dielectrics by `LAYER_PHYS.zIndex` (falling back to layer ID order when `zIndex` is absent) instead of `LAYER` file order, so a 4-layer board stays `Top → Inner1 → Inner2 → Bottom` and Top pairs with Inner1 while Bottom pairs with Inner2 in both the solver and `checkNet`.
+- **Dielectrics read directly from `LAYER_PHYS` without requiring `SUBSTRATE` `LAYER` records.** Any dielectric `LAYER_PHYS` record (such as IDs 361–363) between Top and Bottom in `zIndex` provides `h` and `er`, excluding outer mask/paste/silk records outside copper and avoiding the `"no layer stack"` fallback.
+- **Live extension prefers `pcb_Layer.getStackup()` and falls back to document `LAYER_PHYS` records.** Both `readBoard` and RCP `readStackup` use `pcb_Layer.getStackup()` first when it returns both copper order and dielectrics, and read `LAYER_PHYS` from `sys_FileManager.getDocumentSource()` when `getStackup()` is short or omits dielectrics before falling back to assumed 1.6 mm defaults.
+
 ## [0.1.94] - 2026-11-28
 
 From Balazs: on a 4-layer DIN board the Bottom hop returned on Inner1 even though Inner2 is the adjacent plane; any GND is valid, but the closer plane should cost less. Inner return was hard to tell from forward green.

@@ -4,6 +4,28 @@ import { parseRecords, type Rec } from './records.js';
 
 export { planeFromDocument };
 
+export interface DocumentStackup {
+  stackup: Board['stackup'];
+  /** EasyEDA layer ID for each dielectric gap (0 when assumed or absent). */
+  dielectricIds: number[];
+  /** True when every inter-layer dielectric came from LAYER_PHYS / SUBSTRATE records rather than defaults. */
+  hasDielectrics: boolean;
+  /** True when copper layer order came from LAYER_PHYS zIndex records. */
+  orderedByPhys: boolean;
+  warnings: string[];
+}
+
+/** Read the physical stackup (layer order and dielectrics) from a PCB document (`getDocumentSource()`). */
+export function stackupFromDocument(text: string, opts: ParseOptions = {}): DocumentStackup | undefined {
+  if (!text.trim()) return undefined;
+  const recs = parseRecords(text);
+  if (!recs.some((r) => r.type === 'LAYER' || r.type === 'LAYER_PHYS')) return undefined;
+  const warnings: string[] = [];
+  const built = buildStackupDetailed(recs, opts, warnings);
+  if (built.stackup.copper.length < 2) return undefined;
+  return { ...built, warnings };
+}
+
 /** EasyEDA Pro PCB data is in mil. */
 export const MIL = 0.0254;
 
@@ -172,15 +194,102 @@ export function parseEasyEdaPcb(src: Sources, opts: ParseOptions = {}): Board {
 }
 
 function buildStackup(recs: Rec[], opts: ParseOptions, warnings: string[]): Board['stackup'] {
-  const layers = recs.filter((r) => r.type === 'LAYER' && num(r.status, 1) & 1);
-  const phys = new Map(recs.filter((r) => r.type === 'LAYER_PHYS').map((r) => [num(r.id), r]));
-  const top = layers.find((l) => l.layerType === 'TOP');
-  const bottom = layers.find((l) => l.layerType === 'BOTTOM');
-  // TOP first, then SIGNAL/PLANE/SUBSTRATE in file order, then BOTTOM.
-  const middle = layers.filter((l) => l.layerType === 'SIGNAL' || l.layerType === 'PLANE' || l.layerType === 'SUBSTRATE');
-  const seq = [top ?? { type: 'LAYER', id: String(LAYER_TOP), layerType: 'TOP', layerName: 'Top Layer' }, ...middle, bottom ?? { type: 'LAYER', id: String(LAYER_BOTTOM), layerType: 'BOTTOM', layerName: 'Bottom Layer' }];
+  return buildStackupDetailed(recs, opts, warnings).stackup;
+}
 
-  const subThk = middle.filter((l) => l.layerType === 'SUBSTRATE').map((l) => num(phys.get(num(l.id))?.thickness, NaN)).filter(isFinite);
+function buildStackupDetailed(
+  recs: Rec[],
+  opts: ParseOptions,
+  warnings: string[],
+): { stackup: Board['stackup']; dielectricIds: number[]; hasDielectrics: boolean; orderedByPhys: boolean } {
+  const recId = (r: Rec) => num(r.id, num(r.layerId, NaN));
+  const allLayers = recs.filter((r) => r.type === 'LAYER');
+  const layerById = new Map<number, Rec>();
+  for (const r of allLayers) {
+    const id = recId(r);
+    if (isFinite(id)) layerById.set(id, r);
+  }
+  const activeLayers = [...layerById.values()].filter((r) => num(r.status, 1) & 1);
+  const phys = new Map<number, Rec>();
+  for (const r of recs) {
+    if (r.type !== 'LAYER_PHYS') continue;
+    const id = recId(r);
+    if (isFinite(id)) phys.set(id, r);
+  }
+
+  const top = activeLayers.find((l) => l.layerType === 'TOP') ?? { type: 'LAYER', id: String(LAYER_TOP), layerType: 'TOP', layerName: 'Top Layer' };
+  const bottom = activeLayers.find((l) => l.layerType === 'BOTTOM') ?? { type: 'LAYER', id: String(LAYER_BOTTOM), layerType: 'BOTTOM', layerName: 'Bottom Layer' };
+  const activeInnerCopper = activeLayers.filter((l) => l.layerType === 'SIGNAL' || l.layerType === 'PLANE');
+  const activeCopper: Rec[] = [top, ...activeInnerCopper, bottom];
+  const activeCopperById = new Map(activeCopper.map((l) => [recId(l), l]));
+
+  const isDielectricPhys = (id: number, p: Rec): boolean => {
+    if (activeCopperById.has(id)) return false;
+    const l = layerById.get(id);
+    if (l) return l.layerType === 'SUBSTRATE';
+    const t = num(p.thickness, NaN);
+    return (isFinite(t) && t > 0) || (typeof p.material === 'string' && p.material.trim() !== '');
+  };
+  const dielectricName = (id: number, p?: Rec): string =>
+    str(layerById.get(id)?.layerName) || str(p?.material) || `Dielectric ${id}`;
+  const copperName = (l: Rec, id: number): string => str(l.layerName) || `L${id}`;
+
+  type StackEntry = { kind: 'copper' | 'dielectric'; id: number; name: string; phys?: Rec };
+  let seq: StackEntry[];
+  let orderedByPhys = false;
+
+  const physZ = (id: number): number => num(phys.get(id)?.zIndex, NaN);
+  const topZ = physZ(recId(top));
+  const bottomZ = physZ(recId(bottom));
+  const copperHaveZ = isFinite(topZ) && isFinite(bottomZ) && topZ !== bottomZ && activeCopper.every((l) => isFinite(physZ(recId(l))));
+
+  if (copperHaveZ) {
+    orderedByPhys = true;
+    const minZ = Math.min(topZ, bottomZ);
+    const maxZ = Math.max(topZ, bottomZ);
+    const dir = topZ < bottomZ ? 1 : -1;
+    const keyed: Array<StackEntry & { zIndex: number }> = [];
+    for (const l of activeCopper) {
+      const id = recId(l);
+      keyed.push({ kind: 'copper', id, name: copperName(l, id), phys: phys.get(id), zIndex: physZ(id) });
+    }
+    for (const [id, p] of phys) {
+      const pz = num(p.zIndex, NaN);
+      if (!isFinite(pz) || pz <= minZ || pz >= maxZ) continue;
+      if (!isDielectricPhys(id, p)) continue;
+      keyed.push({ kind: 'dielectric', id, name: dielectricName(id, p), phys: p, zIndex: pz });
+    }
+    keyed.sort((a, b) => (a.zIndex - b.zIndex) * dir || a.id - b.id);
+    seq = keyed;
+  } else if (activeLayers.some((l) => l.layerType === 'SUBSTRATE')) {
+    const middle = activeLayers.filter((l) => l.layerType === 'SIGNAL' || l.layerType === 'PLANE' || l.layerType === 'SUBSTRATE');
+    seq = [top, ...middle, bottom].map((l) => {
+      const id = recId(l);
+      return l.layerType === 'SUBSTRATE'
+        ? { kind: 'dielectric' as const, id, name: dielectricName(id, phys.get(id)), phys: phys.get(id) }
+        : { kind: 'copper' as const, id, name: copperName(l, id), phys: phys.get(id) };
+    });
+  } else {
+    const orderedCopper: Rec[] = [top, ...[...activeInnerCopper].sort((a, b) => recId(a) - recId(b)), bottom];
+    const physDielectrics = [...phys.entries()]
+      .filter(([id, p]) => isDielectricPhys(id, p) && (layerById.get(id)?.layerType === 'SUBSTRATE' || (!layerById.has(id) && id >= 300)))
+      .sort(([a], [b]) => a - b);
+    seq = [];
+    for (let i = 0; i < orderedCopper.length; i++) {
+      const l = orderedCopper[i];
+      const id = recId(l);
+      seq.push({ kind: 'copper', id, name: copperName(l, id), phys: phys.get(id) });
+      if (i < orderedCopper.length - 1 && physDielectrics.length === orderedCopper.length - 1) {
+        const [did, dp] = physDielectrics[i];
+        seq.push({ kind: 'dielectric', id: did, name: dielectricName(did, dp), phys: dp });
+      }
+    }
+  }
+
+  const subThk = seq
+    .filter((e) => e.kind === 'dielectric')
+    .map((e) => num(e.phys?.thickness, NaN))
+    .filter((t) => isFinite(t) && t > 0);
   let unit = opts.physUnit ?? 'auto';
   if (unit === 'auto') {
     // A board is roughly 0.2–10 mm thick: pick the unit that makes the stack plausible.
@@ -194,27 +303,32 @@ function buildStackup(recs: Rec[], opts: ParseOptions, warnings: string[]): Boar
 
   const copper: CopperLayer[] = [];
   const dielectrics: Dielectric[] = [];
-  let pending: Dielectric[] = [];
+  const dielectricIds: number[] = [];
+  let pending: Array<Dielectric & { id: number; assumed?: boolean }> = [];
+  let anyAssumed = false;
   let z = 0;
-  for (const l of seq) {
-    const id = num(l.id);
-    if (l.layerType === 'SUBSTRATE') {
-      const p = phys.get(id);
+  for (const e of seq) {
+    if (e.kind === 'dielectric') {
+      const p = e.phys;
       const t = num(p?.thickness, NaN);
-      pending.push({ name: str(l.layerName), thicknessMm: isFinite(t) && t > 0 ? toMm(t) : dflt, er: num(p?.permittivity, NaN) || undefined, lossTangent: num(p?.lossTangent, NaN) || undefined });
+      const valid = isFinite(t) && t > 0;
+      if (!valid) anyAssumed = true;
+      pending.push({ id: e.id, name: e.name, thicknessMm: valid ? toMm(t) : dflt, er: num(p?.permittivity, NaN) || undefined, lossTangent: num(p?.lossTangent, NaN) || undefined, assumed: !valid });
       continue;
     }
     if (copper.length) {
       if (!pending.length) {
-        warnings.push(`No dielectric between ${copper[copper.length - 1].name} and ${str(l.layerName)}; assuming ${dflt} mm.`);
-        pending = [{ name: 'assumed', thicknessMm: dflt }];
+        warnings.push(`No dielectric between ${copper[copper.length - 1].name} and ${e.name}; assuming ${dflt} mm.`);
+        pending = [{ id: 0, name: 'assumed', thicknessMm: dflt, assumed: true }];
+        anyAssumed = true;
       }
       const thk = pending.reduce((s, d) => s + d.thicknessMm, 0);
       dielectrics.push({ name: pending.map((d) => d.name).join('+'), thicknessMm: thk, er: pending[0].er, lossTangent: pending[0].lossTangent });
+      dielectricIds.push(pending.length === 1 ? pending[0].id : 0);
       z += thk;
     }
     pending = [];
-    copper.push({ id, name: str(l.layerName) || `L${id}`, index: copper.length, z, thicknessMm: copperThicknessMm(num(phys.get(id)?.thickness, NaN)) });
+    copper.push({ id: e.id, name: e.name, index: copper.length, z, thicknessMm: copperThicknessMm(num(e.phys?.thickness, NaN)) });
   }
   // No dielectric anywhere in the file: assume the same 1.6 mm board as the extension does.
   if (opts.defaultDielectricMm === undefined && dielectrics.length && dielectrics.every((d) => d.name === 'assumed')) {
@@ -227,7 +341,8 @@ function buildStackup(recs: Rec[], opts: ParseOptions, warnings: string[]): Boar
   }
   if (subThk.length) warnings.push(`LAYER_PHYS dielectric thickness read as ${unit}.`);
   if (copper.some((c) => c.thicknessMm)) warnings.push('LAYER_PHYS copper thickness read as oz (0.25–6), mm (< 0.25) or µm (> 6); unverified against a real export.');
-  return { copper, dielectrics };
+  const hasDielectrics = dielectrics.length > 0 && !anyAssumed && subThk.length > 0;
+  return { stackup: { copper, dielectrics }, dielectricIds, hasDielectrics, orderedByPhys };
 }
 
 /** Copper LAYER_PHYS thickness: the unit is undocumented, so guess it from the magnitude. */

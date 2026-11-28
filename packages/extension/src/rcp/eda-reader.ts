@@ -1,4 +1,4 @@
-import { planeFromDocument } from '@returnpath/cli/parse';
+import { planeFromDocument, stackupFromDocument } from '@returnpath/cli/parse';
 import {
   arcPoints,
   area,
@@ -67,6 +67,7 @@ function unitToMm(unit: string | undefined): number {
     case 'in':
       return 25.4;
     case 'um':
+    case 'µm':
     case 'μm':
       return 0.001;
     default:
@@ -115,17 +116,21 @@ export interface StackupReadResult {
 
 function parsePhysicalStackingConfig(
   cfg: IPCB_PhysicalStackingConfiguration | undefined,
-): { copper: CopperLayer[]; dielectrics: Dielectric[]; entries: StackupEntry[] } | undefined {
+): { copper: CopperLayer[]; dielectrics: Dielectric[]; entries: StackupEntry[]; missingDielectric: boolean } | undefined {
   if (!cfg || !Array.isArray(cfg.list) || cfg.list.length < 2) return undefined;
+  const items = cfg.list.filter((raw): raw is Record<string, unknown> => Boolean(raw && typeof raw === 'object'));
+  if (items.length < 2) return undefined;
+  const allHaveZ = items.every((rec) => Number.isFinite(Number(rec.zIndex)));
+  const ordered = allHaveZ ? [...items].sort((a, b) => Number(a.zIndex) - Number(b.zIndex)) : items;
+
   const copper: CopperLayer[] = [];
   const dielectrics: Dielectric[] = [];
   const entries: StackupEntry[] = [];
   let z = 0;
   let pending: Dielectric | undefined;
+  let missingDielectric = false;
 
-  for (const raw of cfg.list) {
-    if (!raw || typeof raw !== 'object') continue;
-    const rec = raw as Record<string, unknown>;
+  for (const rec of ordered) {
     const layerId = Number(rec.layerId ?? rec.id ?? -1);
     const name = String(rec.layerName ?? rec.name ?? (layerId >= 0 ? `Layer ${layerId}` : 'Layer'));
     const kindRaw = String(rec.kind ?? rec.type ?? rec.layerType ?? '').toLowerCase();
@@ -133,17 +138,22 @@ function parsePhysicalStackingConfig(
     const unit = typeof rec.unit === 'string' ? rec.unit : 'mm';
     const thicknessMm = Number.isFinite(thicknessRaw) && thicknessRaw > 0 ? round3(thicknessRaw * unitToMm(unit)) : null;
 
+    const isExplicitDielectric =
+      kindRaw === 'dielectric' || kindRaw === 'core' || kindRaw === 'prepreg' || kindRaw === 'pp' || kindRaw === 'substrate';
     const isCopper =
-      kindRaw === 'copper' ||
-      kindRaw === 'signal' ||
-      kindRaw === 'plane' ||
-      (layerId >= 1 && (layerId === 1 || layerId === 2 || layerId >= INNER_LAYER_START));
+      !isExplicitDielectric &&
+      (kindRaw === 'copper' ||
+        kindRaw === 'signal' ||
+        kindRaw === 'plane' ||
+        kindRaw === 'top' ||
+        kindRaw === 'bottom' ||
+        (layerId >= 1 && (layerId === 1 || layerId === 2 || (layerId >= INNER_LAYER_START && layerId <= 46))));
     const isDielectric =
-      !isCopper &&
-      (kindRaw === 'dielectric' || kindRaw === 'core' || kindRaw === 'prepreg' || kindRaw === 'pp' || kindRaw === 'substrate');
+      !isCopper && (isExplicitDielectric || (!kindRaw && layerId >= 300 && thicknessMm !== null));
 
     if (isCopper && layerId > 0) {
       if (copper.length) {
+        if (!pending) missingDielectric = true;
         dielectrics.push(pending ?? { name: 'dielectric', thicknessMm: 0.2 });
       }
       copper.push({
@@ -166,17 +176,18 @@ function parsePhysicalStackingConfig(
   }
 
   if (copper.length < 2) return undefined;
-  return { copper, dielectrics, entries };
+  return { copper, dielectrics, entries, missingDielectric };
 }
 
-/** Reads physical stackup using getStackup(), getCurrentPhysicalStackingConfiguration(), or active copper layers. */
+/** Reads physical stackup using getStackup(), document LAYER_PHYS records, getCurrentPhysicalStackingConfiguration(), or active copper layers. */
 export async function readStackup(): Promise<StackupReadResult> {
   const warnings: string[] = [];
   const copper: CopperLayer[] = [];
   const dielectrics: Dielectric[] = [];
   const entries: StackupEntry[] = [];
+  let missingDielectric = false;
 
-  // 1. Try eda.pcb_Layer.getStackup()
+  // 1. Prefer eda.pcb_Layer.getStackup() when it returns both copper order and dielectrics.
   if (typeof eda.pcb_Layer?.getStackup === 'function') {
     try {
       const s = await eda.pcb_Layer.getStackup();
@@ -187,6 +198,7 @@ export async function readStackup(): Promise<StackupReadResult> {
         for (const l of [...s.layers].sort((a, b) => a.zIndex - b.zIndex)) {
           if (l.kind === 'copper') {
             if (copper.length) {
+              if (!pending) missingDielectric = true;
               dielectrics.push(pending ?? { name: 'unknown', thicknessMm: 0.2 });
             }
             const t = l.thickness > 0 ? round3(l.thickness * k) : null;
@@ -201,31 +213,69 @@ export async function readStackup(): Promise<StackupReadResult> {
             entries.push({ layerId: l.layerId, name: l.layerName, type: 'copper', thicknessMm: plausible });
             pending = undefined;
           } else if (l.kind === 'dielectric' && copper.length) {
-            const t = l.thickness > 0 ? l.thickness * k : 0.2;
-            z += t;
-            pending = pending
-              ? { name: `${pending.name}+${l.layerName}`, thicknessMm: pending.thicknessMm + t, er: l.permittivity }
-              : { name: l.layerName, thicknessMm: t, er: l.permittivity, lossTangent: l.lossTangent };
-            entries.push({
-              layerId: l.layerId ?? 0,
-              name: l.layerName,
-              type: 'dielectric',
-              thicknessMm: round3(t),
-            });
+            const t = l.thickness > 0 ? l.thickness * k : 0;
+            if (t > 0) {
+              z += t;
+              pending = pending
+                ? { name: `${pending.name}+${l.layerName}`, thicknessMm: pending.thicknessMm + t, er: l.permittivity }
+                : { name: l.layerName, thicknessMm: t, er: l.permittivity, lossTangent: l.lossTangent };
+              entries.push({
+                layerId: l.layerId ?? 0,
+                name: l.layerName,
+                type: 'dielectric',
+                thicknessMm: round3(t),
+              });
+            }
           }
         }
       }
     } catch {
-      // Fall through to next API.
+      // Fall through to next source.
     }
   }
 
-  // 2. Try eda.pcb_Layer.getCurrentPhysicalStackingConfiguration()
-  if (copper.length < 2 && typeof eda.pcb_Layer?.getCurrentPhysicalStackingConfiguration === 'function') {
+  const completeFromApi = copper.length >= 2 && !missingDielectric && dielectrics.length === copper.length - 1;
+  if (completeFromApi) {
+    return { stackup: { copper, dielectrics }, entries, warnings };
+  }
+
+  // 2. When getStackup() is unavailable, short, or lacks dielectrics, read LAYER_PHYS records from the document source.
+  const docText = await documentText();
+  if (docText) {
+    const fromDoc = stackupFromDocument(docText);
+    if (fromDoc && (fromDoc.hasDielectrics || (copper.length < 2 && fromDoc.orderedByPhys))) {
+      const docEntries: StackupEntry[] = [];
+      fromDoc.stackup.copper.forEach((c, i) => {
+        if (i > 0) {
+          const d = fromDoc.stackup.dielectrics[i - 1];
+          docEntries.push({
+            layerId: fromDoc.dielectricIds[i - 1] ?? 0,
+            name: d.name,
+            type: 'dielectric',
+            thicknessMm: round3(d.thicknessMm),
+          });
+        }
+        docEntries.push({
+          layerId: c.id,
+          name: c.name,
+          type: 'copper',
+          thicknessMm: c.thicknessMm !== undefined ? round3(c.thicknessMm) : null,
+        });
+      });
+      return {
+        stackup: fromDoc.stackup,
+        entries: docEntries,
+        warnings: [...warnings, ...fromDoc.warnings],
+      };
+    }
+  }
+
+  // 3. Try eda.pcb_Layer.getCurrentPhysicalStackingConfiguration()
+  if (typeof eda.pcb_Layer?.getCurrentPhysicalStackingConfiguration === 'function') {
     try {
       const cfg = await eda.pcb_Layer.getCurrentPhysicalStackingConfiguration();
       const parsed = parsePhysicalStackingConfig(cfg);
-      if (parsed) {
+      if (parsed && (!parsed.missingDielectric || copper.length < 2)) {
         return {
           stackup: { copper: parsed.copper, dielectrics: parsed.dielectrics },
           entries: parsed.entries,
@@ -237,7 +287,12 @@ export async function readStackup(): Promise<StackupReadResult> {
     }
   }
 
-  // 3. Fallback to getAllLayers() + getTheNumberOfCopperLayers() + standard 1.6 mm stack assumption.
+  // Keep partial getStackup() copper order if no later source provided dielectrics.
+  if (copper.length >= 2) {
+    return { stackup: { copper, dielectrics }, entries, warnings };
+  }
+
+  // 4. Fallback to getAllLayers() + getTheNumberOfCopperLayers() + standard 1.6 mm stack assumption.
   if (copper.length < 2) {
     copper.length = 0;
     dielectrics.length = 0;
