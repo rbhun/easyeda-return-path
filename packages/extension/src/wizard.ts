@@ -25,8 +25,8 @@ export interface Ask {
 	input: (title: string, prompt: string, value: string) => Promise<string | undefined>;
 	/** One current per load (`150mA`, `0.02`), prefilled with `values`; resolves `U2=150mA, U3=0.02`, empty when every field is cleared. */
 	currents: (title: string, prompt: string, loads: Option[], values: string[]) => Promise<string | undefined>;
-	/** A net and its speed in Hz, on one page in the wizard window. */
-	netSpeed: (title: string, prompt: string, nets: NetOption[], dflt: string) => Promise<{ net: string; hz: number } | undefined>;
+	/** One or more nets and each one's speed in Hz, on one page in the wizard window (multi-select with Select all). */
+	netSpeed: (title: string, prompt: string, nets: NetOption[], dflt: string | string[]) => Promise<{ net: string; hz: number }[] | undefined>;
 	/** True when the user accepts with the `ok` button. */
 	confirm: (title: string, prompt: string, ok: string) => Promise<boolean>;
 	/** Ends the questions: closes the wizard window, if one is open. */
@@ -107,9 +107,14 @@ export async function withBack<T>(ask: Ask, flow: (ask: Ask) => Promise<T>): Pro
 			input: (title, prompt, value) => step(prev => ask.input(title, prompt, typeof prev === 'string' ? prev : value)),
 			currents: (title, prompt, loads, values) => step(() => ask.currents(title, prompt, loads, values)),
 			netSpeed: (title, prompt, nets, dflt) => step((prev) => {
-				const p = prev as { net: string; hz: number } | undefined;
-				const known = p && nets.find(n => n.value === p.net);
-				return ask.netSpeed(title, prompt, known ? nets.map(n => (n === known ? { ...n, speed: String(p.hz) } : n)) : nets, known ? p.net : dflt);
+				const picks = Array.isArray(prev) ? prev as { net: string; hz: number }[] : undefined;
+				const next = picks?.length
+					? nets.map((n) => {
+						const p = picks.find(x => x.net === n.value);
+						return p ? { ...n, speed: String(p.hz) } : n;
+					})
+					: nets;
+				return ask.netSpeed(title, prompt, next, picks?.length ? picks.map(p => p.net) : dflt);
 			}),
 			confirm: (title, prompt, ok) => step(() => ask.confirm(title, prompt, ok)),
 			close: () => ask.close(),
@@ -176,28 +181,51 @@ export function dialogAsk(): Ask {
 			});
 		},
 		netSpeed: async (title, prompt, nets, dflt) => {
-			const v = await inWindow('nets', title, prompt, nets, dflt);
-			if (v !== null) {
-				const [net, speed] = Array.isArray(v) ? v : [];
-				const hz = speed === undefined ? undefined : Number(speed) || parseHz(speed);
-				return net && hz ? { net, hz } : undefined;
+			const parsePairs = (v: unknown): { net: string; hz: number }[] | undefined => {
+				if (!Array.isArray(v) || v.length < 2)
+					return undefined;
+				const out: { net: string; hz: number }[] = [];
+				for (let i = 0; i + 1 < v.length; i += 2) {
+					const net = String(v[i] ?? '');
+					const speed = String(v[i + 1] ?? '');
+					const hz = Number(speed) || parseHz(speed);
+					if (net && hz && nets.some(n => n.value === net))
+						out.push({ net, hz });
+				}
+				return out.length ? out : undefined;
+			};
+			const initial = Array.isArray(dflt) ? dflt : dflt ? [dflt] : [];
+			const v = await inWindow('nets', title, prompt, nets, initial);
+			if (v !== null)
+				return parsePairs(v);
+			// System dialogs: pick one or more nets (Select all is the first entry), then the speed of a lone pick.
+			const chosen = await ask.multi(title, prompt, nets, initial.filter(n => nets.some(o => o.value === n)));
+			if (!chosen?.length)
+				return undefined;
+			if (chosen.length > 1) {
+				const out: { net: string; hz: number }[] = [];
+				for (const net of chosen) {
+					const picked = nets.find(n => n.value === net);
+					const hz = picked ? Number(picked.speed) || parseHz(picked.speed) : undefined;
+					if (picked && hz)
+						out.push({ net: picked.value, hz });
+				}
+				return out.length ? out : undefined;
 			}
-			// System dialogs: the net, then its speed.
-			const net = await ask.select(title, prompt, nets, dflt);
-			const picked = nets.find(n => n.value === net);
+			const picked = nets.find(n => n.value === chosen[0]);
 			if (!picked)
 				return undefined;
 			const OTHER = 'other';
 			const sp = await ask.select(title, t('Speed of ${1}: the bit rate or clock frequency. It sets the edge time, which decides whether the trace acts as a transmission line.', picked.value), [...picked.speeds, { value: OTHER, label: t('Other speed…') }], picked.speed);
 			if (sp !== OTHER)
-				return sp ? { net: picked.value, hz: Number(sp) } : undefined;
+				return sp ? [{ net: picked.value, hz: Number(sp) }] : undefined;
 			for (let text = ''; ;) {
 				const typed = await ask.input(title, t('Speed of ${1}, for example 400k, 12 MHz or 115200.', picked.value), text);
 				if (typed === undefined)
 					return undefined;
 				const hz = parseHz(typed);
 				if (hz)
-					return { net: picked.value, hz };
+					return [{ net: picked.value, hz }];
 				text = typed;
 			}
 		},

@@ -20,6 +20,8 @@ import { cancelWizardQuestion } from './wizard-window';
 import { t } from './i18n';
 
 const HF_BUDGET_MS = 60_000;
+/** Above this many nets in one HF check, only the scores are shown (worst to best), not the detailed findings. */
+const HF_SCORES_ONLY_ABOVE = 10;
 const DC_BUDGET_MS = 120_000;
 
 // eslint-disable-next-line unused-imports/no-unused-vars
@@ -153,22 +155,56 @@ export async function runReturnPath(ask: Ask, fromSelection = false): Promise<vo
 			return;
 		}
 		const bi = await boardInfo();
-		const picked = await withBack(loggedAsk(ask), async (a) => {
+		type PickRun = { net: string; hz: number; prefilledHz: number; drivers: string[]; answered?: NetInfo['driver'] };
+		const picks = await withBack(loggedAsk(ask), async (a): Promise<PickRun[] | undefined> => {
 			const chosen = await chooseNet(board, selected, a, bi.info);
-			return chosen && { ...chosen, driver: await chooseDrivers(board, chosen.net, a, bi.info) };
+			if (!chosen?.length)
+				return undefined;
+			if (chosen.length === 1) {
+				const one = chosen[0];
+				const d = await chooseDrivers(board, one.net, a, bi.info);
+				return [{ ...one, drivers: d.drivers, answered: d.answered }];
+			}
+			// Several nets: use board-info / guessed drivers; do not ask once per net.
+			return chosen.map(c => ({ ...c, drivers: driversQuiet(board, c.net, bi.info) }));
 		});
-		if (!picked) {
+		if (!picks?.length) {
 			recordResult('outcome', 'no net chosen');
 			return;
 		}
-		const patch: Partial<NetInfo> = {
-			...(picked.hz !== picked.prefilledHz ? { speedHz: picked.hz } : {}),
-			...(picked.driver.answered ? { driver: picked.driver.answered } : {}),
-		};
-		if (Object.keys(patch).length)
-			await bi.save(withNet(bi.info, picked.net, patch), `${picked.net}: ${Object.keys(patch).join(', ')}`);
-		await hfFor(picked.net, ask, { board, hz: picked.hz, drivers: picked.driver.drivers, info: bi.info });
+		let info = bi.info;
+		for (const p of picks) {
+			const patch: Partial<NetInfo> = {
+				...(p.hz !== p.prefilledHz ? { speedHz: p.hz } : {}),
+				...(p.answered ? { driver: p.answered } : {}),
+			};
+			if (Object.keys(patch).length) {
+				info = withNet(info, p.net, patch);
+				await bi.save(info, `${p.net}: ${Object.keys(patch).join(', ')}`);
+			}
+		}
+		if (picks.length === 1) {
+			const p = picks[0];
+			await hfFor(p.net, ask, { board, hz: p.hz, drivers: p.drivers, info });
+			return;
+		}
+		await ask.close();
+		await hfBatch(picks.map(p => ({ net: p.net, hz: p.hz, drivers: p.drivers })), board, info);
 	}).finally(ask.close);
+}
+
+/** Drivers from the board info or a confident guess; empty when neither settles it (no dialog). */
+function driversQuiet(board: Board, net: string, info: BoardInfo): string[] {
+	const onNet = new Set(
+		board.pads
+			.filter(p => p.net === net && p.componentId)
+			.map(p => board.components.find(c => c.id === p.componentId)?.designator)
+			.filter((d): d is string => !!d),
+	);
+	const given = netInfo(info, net)?.driver;
+	if (given && given.parts.every(d => onNet.has(d)))
+		return given.parts;
+	return guessDrivers(board, net).drivers;
 }
 
 /** The kind of line a net is: as the board info gives it (protocol, or a clock), else as recognised from its name and pins. */
@@ -186,9 +222,9 @@ function infoLabel(n: NetInfo | undefined, kind: SignalKind | undefined): string
 /**
  * Lists the signal nets, recognised data lines first, each with its speeds and the usual one for its
  * kind preselected. Board info wins: its kind, protocol and speed are used, and nets it calls power
- * or ground are left out.
+ * or ground are left out. Several nets may be ticked (Select all); more than ten yield scores only.
  */
-async function chooseNet(board: Board, selected: string | undefined, ask: Ask, info: BoardInfo): Promise<{ net: string; hz: number; prefilledHz: number } | undefined> {
+async function chooseNet(board: Board, selected: string | undefined, ask: Ask, info: BoardInfo): Promise<{ net: string; hz: number; prefilledHz: number }[] | undefined> {
 	const title = t('HF check');
 	const known = (net: string) => netInfo(info, net);
 	const cands = hfCandidates(board)
@@ -215,8 +251,48 @@ async function chooseNet(board: Board, selected: string | undefined, ask: Ask, i
 		};
 	});
 	const dflt = cands.find(c => sameNet(c.net, selected))?.net ?? cands[0].net;
-	const picked = await ask.netSpeed(title, t('Net to check and its speed (bit rate or clock frequency), prefilled from the board info or with the usual speed of its kind. The speed sets the edge time, which decides whether the trace acts as a transmission line. Recognised data lines come first; the selected net is ticked. A speed you change is saved to the board info.'), options, dflt);
-	return picked && { ...picked, prefilledHz: prefill.get(picked.net)! };
+	const picked = await ask.netSpeed(title, t('Nets to check and each one\'s speed (bit rate or clock frequency), prefilled from the board info or with the usual speed of its kind. Tick several, or Select all. More than ${1} nets: scores only, worst to best. The speed sets the edge time, which decides whether the trace acts as a transmission line. Recognised data lines come first; the selected net is ticked. A speed you change is saved to the board info.', String(HF_SCORES_ONLY_ABOVE)), options, dflt);
+	return picked?.map(p => ({ ...p, prefilledHz: prefill.get(p.net)! }));
+}
+
+/**
+ * Runs an HF check for each pick. Up to ${HF_SCORES_ONLY_ABOVE} nets keep the usual score cards and
+ * findings; above that only the scores are shown, worst to best, with no overlay.
+ */
+async function hfBatch(picks: { net: string; hz: number; drivers: string[] }[], board: Board, info: BoardInfo): Promise<void> {
+	const title = t('Return path');
+	const scoresOnly = picks.length > HF_SCORES_ONLY_ABOVE;
+	log(`HF check: ${picks.length} nets${scoresOnly ? ' (scores only)' : ''}`);
+	recordResult('nets', picks.map(p => p.net));
+	let last: { net: string; analysisLines: string[]; score: CheckView } | undefined;
+	for (let i = 0; i < picks.length; i++) {
+		const p = picks[i];
+		const draw = !scoresOnly && i === picks.length - 1;
+		const out = await executeHfAnalysis(board, p.net, {
+			drivers: p.drivers,
+			hz: p.hz,
+			info,
+			draw,
+			timeBudgetMs: HF_BUDGET_MS,
+			rememberRun: i === picks.length - 1,
+		});
+		last = { net: p.net, analysisLines: out.lines, score: out.score };
+	}
+	const checks = readChecks().filter(c => picks.some(p => sameNet(p.net, c.net)));
+	const view = viewOf(checks.length ? checks : readChecks());
+	if (scoresOnly) {
+		lastDetail = [];
+		lastDetailNet = undefined;
+		const lines = [
+			view.header,
+			...view.rows.map(r => `${r.net}: ${r.score}/100 ${r.status}`),
+		];
+		recordResult('report', lines);
+		await report(title, lines, { score: { ...view, rows: view.rows.map(r => ({ ...r, points: [], findings: [] })) } });
+		return;
+	}
+	if (last)
+		await report(title, last.analysisLines, { score: last.score });
 }
 
 async function hfFor(net: string, ask: Ask, opts: { drivers?: string[]; hz?: number; board?: Board; dcWithoutAsking?: boolean; info?: BoardInfo } = {}): Promise<void> {

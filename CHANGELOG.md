@@ -2,6 +2,13 @@
 
 Every change raises the patch number (`0.1.x`) and adds an entry here, newest first. The major and minor numbers change only when the owner declares a milestone; that entry's heading then ends with `- Milestone: <name>`. One version covers the whole repository: `packages/extension/extension.json` and every workspace `package.json` carry it, and the `.eext` file name includes it. `npm run check:version` checks this, and CI checks on pull requests that only the patch number went up (unless a milestone is declared).
 
+## [0.1.91] - 2026-11-28
+
+From Balazs: the HF check's first table should take several nets, with Select all; more than ten only need the scores.
+
+- **Multi-select on the net table.** Tick several nets (or Select all); each keeps its own speed. One net still asks for the driver as before. Several nets use the board-info or guessed drivers and are not asked one by one.
+- **More than ten nets: scores only.** The result is the board score and each net's score, worst to best, with no findings text and no overlay. Ten or fewer keep the usual score cards and findings.
+
 ## [0.1.90] - 2026-11-28
 
 From Balazs: on 0.1.88, `checkNet` still reports a multi-millimetre Inner2 void across a GND strip the canvas shows. The saved export is not the open board.
