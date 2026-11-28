@@ -4,7 +4,8 @@
 // The log panel dies with the window if the editor hangs or crashes, so the same lines are also
 // kept in the extension's stored config (survives a restart; Return Path → Show Saved Log...) and,
 // when the extension may use the file system ("Allow External Interaction"), in a text file.
-// checkpoint() waits for both writes; call it before any step that could block.
+// checkpoint() waits for the stored copy. The log file is written on a single file queue and finished
+// at the end of a run, so a slow save is not given up and does not overlap the run files.
 import { AnalysisAborted, runAsync, type Board, type Steps, type Tick } from '@returnpath/core';
 import extensionConfig from '../extension.json' with { type: 'json' };
 import { t } from './i18n';
@@ -38,8 +39,12 @@ let writing: Promise<void> = Promise.resolve();
 /** undefined = not tried yet, null = not available (browser or no permission). */
 let logPath: string | null | undefined;
 let storageOff = false;
-/** Time limit for each log write; tests shorten it. */
-export const saveTimeouts = { ms: 2000 };
+/**
+ * ms: storage and getEdaPath. fileMs: a save into the Run folder. A save there is one native call at
+ * a time and, on a Mac, often takes longer than the storage limit; giving up at 2 s left the call
+ * running and made the next save (every rerun) time out too.
+ */
+export const saveTimeouts = { ms: 2000, fileMs: 20_000 };
 
 export class TimedOut extends Error {}
 
@@ -85,7 +90,11 @@ function buffer(): string[] {
 		logProblem = undefined;
 		unwritten = undefined;
 		storageOff = false;
-		fsStalled = undefined;
+		inFlight = undefined;
+		chain = Promise.resolve();
+		logScheduled = false;
+		logTicket++;
+		notedSlow = false;
 	}
 	if (!lines) {
 		let saved: unknown;
@@ -167,25 +176,44 @@ const sepOf = (dir: string) => (dir.includes('\\') && !dir.includes('/') ? '\\' 
 let logProblem: string | undefined;
 
 /**
- * Set when a file-system call did not answer in time. No further file writes are attempted this
- * session (until a Run folder is chosen again): a call that hangs must not slow or block the analyses.
+ * One file-system call at a time. EasyEDA runs saveFileToFileSystem on a single slot: a second call
+ * started while the first is still going never answers, and the 2 s limit then looked like a fresh
+ * failure on every rerun. The call we stopped waiting for is kept in `inFlight` so the next one waits
+ * for it instead of overlapping it.
  */
-let fsStalled: string | undefined;
+let chain: Promise<void> = Promise.resolve();
+let inFlight: Promise<void> | undefined;
+let logScheduled = false;
+/** Bumped when a stuck write is abandoned, so its later finish does not clear a newer log write. */
+let logTicket = 0;
+let notedSlow = false;
 
-/** A file-system write with the time limit; after one has timed out, the others fail at once with its reason. */
-async function fileCall<T>(call: () => Promise<T> | T | undefined, what: string): Promise<T | undefined> {
-	if (fsStalled)
-		throw new Error(fsStalled);
-	try {
-		return await withTimeout(call(), saveTimeouts.ms, what);
-	}
-	catch (e) {
-		if (e instanceof TimedOut && !fsStalled) {
-			fsStalled = `${e.message}; file writes are off for this session (choose Return Path > Run Folder to try again)`;
-			log(`file writes stopped: ${fsStalled}. The analyses are not affected.`, 'warn');
+async function exclusive<T>(what: string, op: () => Promise<T> | T | undefined): Promise<T | undefined> {
+	// Reaching here with a call still running means the previous one already used up its wait.
+	// Starting another saveFileToFileSystem on top of it never returns, so fail this one at once.
+	if (inFlight) {
+		if (!notedSlow) {
+			notedSlow = true;
+			log(`file write still running (${what}); not starting another over it. The analyses are not affected.`, 'warn');
 		}
-		throw e;
+		throw new TimedOut(`${what} did not answer within ${Math.round(saveTimeouts.fileMs / 1000)} s`);
 	}
+	const p = Promise.resolve().then(op);
+	const tracked = p.then(() => {}, () => {}).finally(() => { if (inFlight === tracked) inFlight = undefined; });
+	inFlight = tracked;
+	return await withTimeout(p, saveTimeouts.fileMs, what);
+}
+
+/** Queued file operation: never overlaps another, and survives a slow save that a short wait would abandon. */
+function queued<T>(what: string, op: () => Promise<T> | T | undefined): Promise<T | undefined> {
+	const job = chain.then(() => exclusive(what, op));
+	chain = job.then(() => {}, () => {});
+	return job;
+}
+
+/** Resolves once the file writes queued so far have finished (or failed). */
+function filesSettled(): Promise<void> {
+	return chain;
 }
 
 async function resolveLogPath(): Promise<string | null> {
@@ -209,8 +237,46 @@ async function resolveLogPath(): Promise<string | null> {
 		dir = chosen.replace(/[/\\]+$/, '');
 		log(`log file goes to the Run folder: ${docs.reason}`, 'warn');
 	}
-	await fileCall(() => api().sys_FileSystem!.createDirectoryInFileSystem?.(dir), 'sys_FileSystem.createDirectoryInFileSystem').catch(() => {});
 	return `${dir}${sepOf(dir)}${LOG_FILE}`;
+}
+
+/** Writes the log file on the file queue, coalesced to the newest text, without the caller waiting. */
+function scheduleLogSave(path: string): void {
+	if (logScheduled)
+		return;
+	logScheduled = true;
+	const ticket = logTicket;
+	const slash = Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\'));
+	const dir = slash > 0 ? path.slice(0, slash) : '';
+	void queued('sys_FileSystem.saveFileToFileSystem', async () => {
+		try {
+			if (dir)
+				await Promise.resolve(api().sys_FileSystem!.createDirectoryInFileSystem?.(dir)).catch(() => {});
+			for (;;) {
+				dirty = false;
+				const text = `${buffer().join('\n')}\n`;
+				const ok = await api().sys_FileSystem!.saveFileToFileSystem!(path, new Blob([text], { type: 'text/plain' }));
+				if (!ok)
+					throw new Error('sys_FileSystem.saveFileToFileSystem returned false');
+				notedSlow = false;
+				if (!dirty)
+					return true;
+			}
+		}
+		catch (e) {
+			// A slow save is left running (inFlight). Keep the path so the next run writes again once it finishes.
+			if (!(e instanceof TimedOut)) {
+				logProblem = `writing ${path} failed: ${message(e)}`;
+				logPath = null;
+				log(`log file disabled: ${logProblem}`, 'warn');
+			}
+			return undefined;
+		}
+		finally {
+			if (ticket === logTicket)
+				logScheduled = false;
+		}
+	});
 }
 
 async function persist(): Promise<void> {
@@ -232,19 +298,8 @@ async function persist(): Promise<void> {
 	}
 	if (logPath === undefined)
 		logPath = await resolveLogPath();
-	if (logPath) {
-		try {
-			const path = logPath;
-			const ok = await fileCall(() => api().sys_FileSystem!.saveFileToFileSystem!(path, new Blob([`${snapshot.join('\n')}\n`], { type: 'text/plain' })), 'sys_FileSystem.saveFileToFileSystem');
-			if (!ok)
-				throw new Error('sys_FileSystem.saveFileToFileSystem returned false');
-		}
-		catch (e) {
-			logProblem = `writing ${logPath} failed: ${message(e)}`;
-			logPath = null;
-			log(`log file disabled: ${logProblem}`, 'warn');
-		}
-	}
+	if (logPath)
+		scheduleLogSave(logPath);
 }
 
 /** Reads a value the extension stored earlier (survives a restart). */
@@ -274,6 +329,7 @@ export function checkpoint(): Promise<void> {
 /** Where the log file is written, or null when the extension may not write files. */
 export async function logFilePath(): Promise<string | null> {
 	await checkpoint();
+	await filesSettled();
 	return logPath ?? null;
 }
 
@@ -352,8 +408,12 @@ export function chosenRunFolder(): string | undefined {
 
 export async function setRunFolder(folder: string | undefined): Promise<void> {
 	await writeStored(RUN_FOLDER_KEY, folder ?? '');
-	// A log file that had nowhere to go, or a write that hung, may work with this folder.
-	fsStalled = undefined;
+	// Choosing the folder is an explicit retry, including over a save that never answered.
+	inFlight = undefined;
+	notedSlow = false;
+	logScheduled = false;
+	logTicket++;
+	chain = Promise.resolve();
 	if (!logPath)
 		logPath = undefined;
 }
@@ -365,8 +425,6 @@ export async function runFolderStatus(): Promise<RunFolder> {
 	const missing = noFileApi();
 	if (missing)
 		return { dir: null, reason: missing, askable: false };
-	if (fsStalled)
-		return { dir: null, reason: fsStalled, askable: true };
 	const chosen = chosenRunFolder();
 	if (chosen)
 		return { dir: chosen.replace(/[/\\]+$/, '') };
@@ -399,9 +457,9 @@ export function unwrittenRun(): Readonly<UnwrittenRun> | undefined {
 async function writeRunFiles(dir: string, base: string, logText: string, resultsText: string): Promise<string> {
 	const fs = api().sys_FileSystem!;
 	const sep = sepOf(dir);
-	await fileCall(() => fs.createDirectoryInFileSystem?.(dir), 'sys_FileSystem.createDirectoryInFileSystem').catch(() => {});
+	await queued('sys_FileSystem.createDirectoryInFileSystem', () => fs.createDirectoryInFileSystem?.(dir)).catch(() => {});
 	const write = async (name: string, text: string, type: string) => {
-		const ok = await fileCall(() => fs.saveFileToFileSystem!(`${dir}${sep}${name}`, new Blob([text], { type })), 'sys_FileSystem.saveFileToFileSystem');
+		const ok = await queued('sys_FileSystem.saveFileToFileSystem', () => fs.saveFileToFileSystem!(`${dir}${sep}${name}`, new Blob([text], { type })));
 		if (!ok)
 			throw new Error(`could not write ${dir}${sep}${name}`);
 	};
@@ -430,6 +488,7 @@ export async function writeUnwrittenRun(): Promise<string | null> {
 	}
 	finally {
 		await checkpoint();
+		await filesSettled();
 	}
 }
 
@@ -476,6 +535,7 @@ export async function endRun(): Promise<string | null> {
 	}
 	finally {
 		await checkpoint();
+		await filesSettled();
 	}
 }
 

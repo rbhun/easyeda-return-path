@@ -2,6 +2,12 @@
 
 Every change raises the patch number (`0.1.x`) and adds an entry here, newest first. The major and minor numbers change only when the owner declares a milestone; that entry's heading then ends with `- Milestone: <name>`. One version covers the whole repository: `packages/extension/extension.json` and every workspace `package.json` carry it, and the `.eext` file name includes it. `npm run check:version` checks this, and CI checks on pull requests that only the patch number went up (unless a milestone is declared).
 
+## [0.1.93] - 2026-11-28
+
+From Balazs: every rerun, with the Run folder already set, said `sys_FileSystem.saveFileToFileSystem did not answer within 2 s` and that file writes were off for the session. The `.log` and `.results.json` were missing. `returnpath-log.txt` sometimes appeared only after the message.
+
+- **A rerun still writes its files.** Saves into the Run folder run one at a time and wait up to 20 s. A slow rewrite of `returnpath-log.txt` no longer skips the `.log` and `.results.json`, and it no longer asks for the folder again. A call that never returns does not start another over it. Choosing **Run Folder...** tries the writes again.
+
 ## [0.1.92] - 2026-11-28
 
 From Balazs: Selected trace with several nets selected on the canvas should check them all; more than ten stays scores only.

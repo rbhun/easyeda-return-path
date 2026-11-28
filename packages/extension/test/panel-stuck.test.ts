@@ -25,6 +25,7 @@ const ext = await import('../src/index.ts');
 const runner = await import('../src/runner.ts');
 const { panelTimeouts } = await import('../src/panel.ts');
 runner.saveTimeouts.ms = 50;
+runner.saveTimeouts.fileMs = 50;
 panelTimeouts.cancelMs = 100;
 
 const settle = async (until: () => boolean) => {
@@ -66,10 +67,11 @@ test('file writes that never answer (macOS folder access): one timeout, then no 
 		assert.equal(states().at(-1).busy, undefined, `${cmd}: the buttons are enabled again`);
 	}
 	assert.ok(mock.messages.some(m => /^3V3 \/ GND: source U1/.test(m)), 'the DC check ran to its result');
-	assert.equal(writes, 0, 'the directory call hung first; no file write was attempted after it');
+	assert.equal(writes, 0, 'the directory call hung first; no file write was attempted over it');
 	const lines = mock.logs.map(l => l.message);
-	assert.equal(lines.filter(l => /file writes stopped: sys_FileSystem\.createDirectoryInFileSystem did not answer/.test(l)).length, 1);
-	assert.ok(lines.some(l => /run files not written: .*file writes are off for this session/.test(l)));
+	assert.equal(lines.filter(l => /file write still running \(sys_FileSystem\.\w+\); not starting another over it/.test(l)).length, 1);
+	assert.ok(lines.some(l => /run files not written to .*did not answer/.test(l)));
+	assert.equal(lines.filter(l => /file writes are off for this session/.test(l)).length, 0);
 
 	await runner.setRunFolder('/Users/someone/other');
 	fs.createDirectoryInFileSystem = async () => true;
