@@ -150,6 +150,36 @@ test('when the run files cannot be written, the log names the API that is missin
 	}
 });
 
+test('a save slower than the storage limit still writes the log, the run files and returnpath-log.txt on a rerun', async () => {
+	const storage = new Map<string, unknown>([['runFolder', CHOSEN]]);
+	const mock = install({ fileSystem: 'allowed', storage }, d => (d.kind === 'confirm' ? false : d.dflt));
+	const fs = mock.eda.sys_FileSystem as Fs;
+	const save = fs.saveFileToFileSystem as (uri: string, data: Blob) => Promise<boolean>;
+	fs.getEdaPath = async () => '';
+	fs.saveFileToFileSystem = async (uri: string, data: Blob) => {
+		await new Promise(r => setTimeout(r, 80));
+		return save(uri, data);
+	};
+	const prev = { ms: runner.saveTimeouts.ms, fileMs: runner.saveTimeouts.fileMs };
+	// Longer than the storage/getEdaPath limit, well under the file-save limit: the old 2 s give-up.
+	runner.saveTimeouts.ms = 30;
+	runner.saveTimeouts.fileMs = 2000;
+	try {
+		await ext.showReturnPath();
+		await ext.rerunAnalysis();
+	}
+	finally {
+		runner.saveTimeouts.ms = prev.ms;
+		runner.saveTimeouts.fileMs = prev.fileMs;
+	}
+	assert.equal(runs(mock.files, CHOSEN).length, 2);
+	const log = mock.files.get(`${CHOSEN}/returnpath-log.txt`) ?? '';
+	assert.match(log, /run files written: /);
+	assert.match(log, /Rerun Last Analysis/);
+	assert.equal(mock.dialogs.filter(d => /could not be written/.test(d.prompt)).length, 0);
+	assert.equal(mock.logs.filter(l => /file writes are off for this session/.test(l.message)).length, 0);
+});
+
 test('when getEdaPath fails, the run files and the log file go to the chosen Run folder', async () => {
 	const storage = new Map<string, unknown>([['runFolder', CHOSEN]]);
 	const mock = install({ fileSystem: 'allowed', storage }, d => (d.kind === 'confirm' ? false : d.dflt));
