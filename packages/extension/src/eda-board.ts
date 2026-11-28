@@ -21,6 +21,7 @@ import {
 	strokePath,
 	unifyNetCase,
 	union,
+	uniqueNets,
 	MULTI_LAYER,
 	type Board,
 	type Component,
@@ -65,15 +66,21 @@ function unitToMm(unit: string | undefined): number {
 	}
 }
 
-/** Net of a selected track, via, pad or fill, if any of the selection carries one. */
-export async function selectedNet(): Promise<string | undefined> {
+/** Distinct nets of the selected tracks, vias, pads or fills (order of first appearance). */
+export async function selectedNets(): Promise<string[]> {
 	const selected = await eda.pcb_SelectControl.getAllSelectedPrimitives();
-	for (const p of selected) {
+	const nets: string[] = [];
+	for (const p of selected ?? []) {
 		const net = (p as { getState_Net?: () => string | undefined }).getState_Net?.();
 		if (net)
-			return net;
+			nets.push(net);
 	}
-	return undefined;
+	return uniqueNets(nets);
+}
+
+/** First net of a selected track, via, pad or fill, if any of the selection carries one. */
+export async function selectedNet(): Promise<string | undefined> {
+	return (await selectedNets())[0];
 }
 
 export interface SelectedPart {
