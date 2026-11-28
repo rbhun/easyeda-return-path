@@ -565,3 +565,151 @@ test('mcp.rcp.startAnalysis truncates oversized analysis replies cleanly below t
     }
   }
 });
+
+test('when getStackup is short, mcp.rcp.info reads Top → Inner1 → Inner2 → Bottom and h from document LAYER_PHYS (361–363) without SUBSTRATE layers', async () => {
+  const rec = (head: object, body: object) => `${JSON.stringify(head)}||${JSON.stringify(body)}|`;
+  const doc = [
+    rec({ type: 'LAYER', id: '["LAYER",1]' }, { layerId: 1, layerType: 'TOP', layerName: 'Top Layer', use: true }),
+    rec({ type: 'LAYER', id: '["LAYER",16]' }, { layerId: 16, layerType: 'PLANE', layerName: 'Inner2', use: true }),
+    rec({ type: 'LAYER', id: '["LAYER",15]' }, { layerId: 15, layerType: 'PLANE', layerName: 'Inner1', use: true }),
+    rec({ type: 'LAYER', id: '["LAYER",2]' }, { layerId: 2, layerType: 'BOTTOM', layerName: 'Bottom Layer', use: true }),
+    rec({ type: 'LAYER_PHYS', id: '["LAYER_PHYS",5]' }, { material: '', thickness: 0.394, permittivity: 3.3, lossTangent: 0.02, zIndex: 3 }),
+    rec({ type: 'LAYER_PHYS', id: '["LAYER_PHYS",1]' }, { material: null, thickness: 1.379, permittivity: null, lossTangent: null, zIndex: 1000 }),
+    rec({ type: 'LAYER_PHYS', id: '["LAYER_PHYS",361]' }, { material: 'PP', thickness: 7.5, permittivity: 4.4, lossTangent: 0.02, zIndex: 1001 }),
+    rec({ type: 'LAYER_PHYS', id: '["LAYER_PHYS",15]' }, { material: null, thickness: 0.689, permittivity: null, lossTangent: null, zIndex: 1002 }),
+    rec({ type: 'LAYER_PHYS', id: '["LAYER_PHYS",362]' }, { material: 'FR4', thickness: 44.0, permittivity: 4.5, lossTangent: 0.02, zIndex: 1003 }),
+    rec({ type: 'LAYER_PHYS', id: '["LAYER_PHYS",16]' }, { material: null, thickness: 0.689, permittivity: null, lossTangent: null, zIndex: 1004 }),
+    rec({ type: 'LAYER_PHYS', id: '["LAYER_PHYS",363]' }, { material: 'PP', thickness: 7.5, permittivity: 4.4, lossTangent: 0.02, zIndex: 1005 }),
+    rec({ type: 'LAYER_PHYS', id: '["LAYER_PHYS",2]' }, { material: null, thickness: 1.378, permittivity: null, lossTangent: null, zIndex: 9000 }),
+    rec({ type: 'LAYER_PHYS', id: '["LAYER_PHYS",6]' }, { material: '', thickness: 0.394, permittivity: 3.3, lossTangent: 0.02, zIndex: 10000 }),
+  ].join('\n');
+
+  const env = installMockEda({ stackupMode: 'fallback', planeDocument: doc });
+  // Simulate getStackup returning fewer than two copper layers.
+  ((globalThis as unknown as { eda: { pcb_Layer: Record<string, unknown> } }).eda.pcb_Layer).getStackup = async () => ({
+    unit: 'mm',
+    totalThickness: 0,
+    layers: [{ layerId: 1, layerName: 'Top Layer', kind: 'copper', thickness: 0.035, zIndex: 1000 }],
+  });
+
+  const reply = await env.call<InfoReplyData>('mcp.rcp.info');
+  assert.equal(reply.ok, true);
+  if (reply.ok) {
+    assert.equal(reply.data.copperLayers, 4);
+    assert.deepEqual(
+      reply.data.stackup.filter((s) => s.type === 'copper').map((s) => s.layerId),
+      [1, 15, 16, 2],
+    );
+    const dielectrics = reply.data.stackup.filter((s) => s.type === 'dielectric');
+    assert.deepEqual(dielectrics.map((d) => d.layerId), [361, 362, 363]);
+    assert.deepEqual(dielectrics.map((d) => d.thicknessMm), [0.191, 1.118, 0.191]);
+  }
+});
+
+test('getStackup is preferred over document LAYER_PHYS when getStackup returns copper order and dielectrics', async () => {
+  const rec = (head: object, body: object) => `${JSON.stringify(head)}||${JSON.stringify(body)}|`;
+  const doc = [
+    rec({ type: 'LAYER', id: '["LAYER",1]' }, { layerId: 1, layerType: 'TOP', layerName: 'Top Layer', use: true }),
+    rec({ type: 'LAYER', id: '["LAYER",15]' }, { layerId: 15, layerType: 'PLANE', layerName: 'Inner1', use: true }),
+    rec({ type: 'LAYER', id: '["LAYER",2]' }, { layerId: 2, layerType: 'BOTTOM', layerName: 'Bottom Layer', use: true }),
+    rec({ type: 'LAYER_PHYS', id: '["LAYER_PHYS",1]' }, { thickness: 1.379, zIndex: 1000 }),
+    rec({ type: 'LAYER_PHYS', id: '["LAYER_PHYS",361]' }, { material: 'PP', thickness: 9.84, zIndex: 1001 }),
+    rec({ type: 'LAYER_PHYS', id: '["LAYER_PHYS",15]' }, { thickness: 0.689, zIndex: 1002 }),
+    rec({ type: 'LAYER_PHYS', id: '["LAYER_PHYS",362]' }, { material: 'FR4', thickness: 39.37, zIndex: 1003 }),
+    rec({ type: 'LAYER_PHYS', id: '["LAYER_PHYS",2]' }, { thickness: 1.378, zIndex: 9000 }),
+  ].join('\n');
+
+  const env = installMockEda({ stackupMode: 'getStackup', planeDocument: doc });
+  const reply = await env.call<InfoReplyData>('mcp.rcp.info');
+  assert.equal(reply.ok, true);
+  if (reply.ok) {
+    // getStackup mock uses 0.1 mm and 1.4 mm, whereas doc uses 0.25 mm and 1.0 mm.
+    const dielectrics = reply.data.stackup.filter((s) => s.type === 'dielectric');
+    assert.deepEqual(dielectrics.map((d) => d.thicknessMm), [0.1, 1.4]);
+  }
+});
+
+test('checkNet picks Inner1 for Top chains and Inner2 for Bottom chains when stackup comes from LAYER_PHYS', async () => {
+  const { parseEasyEdaPcb } = await import('@returnpath/cli/parse');
+  const { buildCopperByLayerFromBoard, checkNetGeometry } = await import('../src/rcp/checker.js');
+  const rec = (head: object, body: object) => `${JSON.stringify(head)}||${JSON.stringify(body)}|`;
+  const pcb = [
+    rec({ type: 'LAYER', id: '["LAYER",1]' }, { layerId: 1, layerType: 'TOP', layerName: 'Top Layer', use: true }),
+    rec({ type: 'LAYER', id: '["LAYER",16]' }, { layerId: 16, layerType: 'PLANE', layerName: 'Inner2', use: true }),
+    rec({ type: 'LAYER', id: '["LAYER",15]' }, { layerId: 15, layerType: 'PLANE', layerName: 'Inner1', use: true }),
+    rec({ type: 'LAYER', id: '["LAYER",2]' }, { layerId: 2, layerType: 'BOTTOM', layerName: 'Bottom Layer', use: true }),
+    rec({ type: 'LAYER_PHYS', id: '["LAYER_PHYS",1]' }, { thickness: 1.379, zIndex: 1000 }),
+    rec({ type: 'LAYER_PHYS', id: '["LAYER_PHYS",361]' }, { material: 'PP', thickness: 8.27, permittivity: 4.4, zIndex: 1001 }),
+    rec({ type: 'LAYER_PHYS', id: '["LAYER_PHYS",15]' }, { thickness: 0.689, zIndex: 1002 }),
+    rec({ type: 'LAYER_PHYS', id: '["LAYER_PHYS",362]' }, { material: 'FR4', thickness: 41.93, permittivity: 4.5, zIndex: 1003 }),
+    rec({ type: 'LAYER_PHYS', id: '["LAYER_PHYS",16]' }, { thickness: 0.689, zIndex: 1004 }),
+    rec({ type: 'LAYER_PHYS', id: '["LAYER_PHYS",363]' }, { material: 'PP', thickness: 8.27, permittivity: 4.4, zIndex: 1005 }),
+    rec({ type: 'LAYER_PHYS', id: '["LAYER_PHYS",2]' }, { thickness: 1.378, zIndex: 9000 }),
+    rec({ type: 'NET', id: '["NET","GND"]' }, {}),
+    rec({ type: 'NET', id: '["NET","TOP_SIG"]' }, {}),
+    rec({ type: 'NET', id: '["NET","BOT_SIG"]' }, {}),
+    rec({ type: 'POLY', id: 'o1' }, { layerId: 11, width: 10, path: ['R', 0, 0, 2000, 1000, 0, 0] }),
+    // Inner1 has a full split across x = 900..1100 mil; Inner2 is solid GND.
+    rec({ type: 'FILL', id: 'p15' }, { netName: 'GND', layerId: 15, width: 0, fillStyle: 2, path: ['R', 0, 0, 2000, 1000, 0, 0] }),
+    rec({ type: 'REGION', id: 'split15' }, { layerId: 15, prohibitType: ['PLANE'], path: ['R', 900, 0, 200, 1000, 0, 0] }),
+    rec({ type: 'FILL', id: 'p16' }, { netName: 'GND', layerId: 16, width: 0, fillStyle: 2, path: ['R', 0, 0, 2000, 1000, 0, 0] }),
+    rec({ type: 'LINE', id: 'l_top' }, { netName: 'TOP_SIG', layerId: 1, startX: 200, startY: -500, endX: 1800, endY: -500, width: 10 }),
+    rec({ type: 'LINE', id: 'l_bot' }, { netName: 'BOT_SIG', layerId: 2, startX: 200, startY: -500, endX: 1800, endY: -500, width: 10 }),
+  ].join('\n');
+
+  const board = parseEasyEdaPcb({ pcb });
+  const input = {
+    stackup: board.stackup,
+    tracks: board.tracks,
+    vias: board.vias,
+    pads: board.pads,
+    copperByLayer: buildCopperByLayerFromBoard(board),
+    warnings: board.warnings,
+  };
+  const topRes = checkNetGeometry(input, 'TOP_SIG');
+  const botRes = checkNetGeometry(input, 'BOT_SIG');
+  assert.ok(topRes.findings.some((f) => f.referenceLayerId === 15 && /Inner1/.test(f.detail)), JSON.stringify(topRes.findings));
+  assert.equal(botRes.findings.length, 0, `Bottom trace over solid Inner2 should have no findings: ${JSON.stringify(botRes.findings)}`);
+});
+
+test('when getStackup returns copper layers without dielectrics, mcp.rcp.info falls back to document LAYER_PHYS', async () => {
+  const rec = (head: object, body: object) => `${JSON.stringify(head)}||${JSON.stringify(body)}|`;
+  const doc = [
+    rec({ type: 'LAYER', id: '["LAYER",1]' }, { layerId: 1, layerType: 'TOP', layerName: 'Top Layer', use: true }),
+    rec({ type: 'LAYER', id: '["LAYER",15]' }, { layerId: 15, layerType: 'PLANE', layerName: 'Inner1', use: true }),
+    rec({ type: 'LAYER', id: '["LAYER",16]' }, { layerId: 16, layerType: 'PLANE', layerName: 'Inner2', use: true }),
+    rec({ type: 'LAYER', id: '["LAYER",2]' }, { layerId: 2, layerType: 'BOTTOM', layerName: 'Bottom Layer', use: true }),
+    rec({ type: 'LAYER_PHYS', id: '["LAYER_PHYS",1]' }, { thickness: 1.379, zIndex: 1000 }),
+    rec({ type: 'LAYER_PHYS', id: '["LAYER_PHYS",361]' }, { material: 'PP', thickness: 7.5, permittivity: 4.4, zIndex: 1001 }),
+    rec({ type: 'LAYER_PHYS', id: '["LAYER_PHYS",15]' }, { thickness: 0.689, zIndex: 1002 }),
+    rec({ type: 'LAYER_PHYS', id: '["LAYER_PHYS",362]' }, { material: 'FR4', thickness: 44.0, permittivity: 4.5, zIndex: 1003 }),
+    rec({ type: 'LAYER_PHYS', id: '["LAYER_PHYS",16]' }, { thickness: 0.689, zIndex: 1004 }),
+    rec({ type: 'LAYER_PHYS', id: '["LAYER_PHYS",363]' }, { material: 'PP', thickness: 7.5, permittivity: 4.4, zIndex: 1005 }),
+    rec({ type: 'LAYER_PHYS', id: '["LAYER_PHYS",2]' }, { thickness: 1.378, zIndex: 9000 }),
+  ].join('\n');
+
+  const env = installMockEda({ stackupMode: 'fallback', planeDocument: doc });
+  ((globalThis as unknown as { eda: { pcb_Layer: Record<string, unknown> } }).eda.pcb_Layer).getStackup = async () => ({
+    unit: 'mm',
+    totalThickness: 0,
+    layers: [
+      { layerId: 1, layerName: 'Top Layer', kind: 'copper', thickness: 0.035, zIndex: 1000 },
+      { layerId: 15, layerName: 'Inner1', kind: 'copper', thickness: 0.0175, zIndex: 1002 },
+      { layerId: 16, layerName: 'Inner2', kind: 'copper', thickness: 0.0175, zIndex: 1004 },
+      { layerId: 2, layerName: 'Bottom Layer', kind: 'copper', thickness: 0.035, zIndex: 9000 },
+    ],
+  });
+
+  const reply = await env.call<InfoReplyData>('mcp.rcp.info');
+  assert.equal(reply.ok, true);
+  if (reply.ok) {
+    assert.deepEqual(
+      reply.data.stackup.filter((s) => s.type === 'copper').map((s) => s.layerId),
+      [1, 15, 16, 2],
+    );
+    assert.deepEqual(
+      reply.data.stackup.filter((s) => s.type === 'dielectric').map((s) => s.thicknessMm),
+      [0.191, 1.118, 0.191],
+    );
+  }
+});

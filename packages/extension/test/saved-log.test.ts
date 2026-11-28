@@ -401,3 +401,34 @@ test('without the stackup API a 2-layer board is assumed to be 1.6 mm thick, not
 	assert.ok(read.warnings.some(w => /assuming a 1.6 mm board with dielectrics of 1.5 mm/.test(w)));
 	assert.ok(!read.warnings.some(w => /4\.1\.93/.test(w)));
 });
+
+test('when getStackup is short, readBoard reads copper order and dielectrics from document LAYER_PHYS records', async () => {
+	const rec = (head: object, body: object) => `${JSON.stringify(head)}||${JSON.stringify(body)}|`;
+	const doc = [
+		rec({ type: 'LAYER', id: '["LAYER",1]' }, { layerId: 1, layerType: 'TOP', layerName: 'Top Layer', use: true }),
+		rec({ type: 'LAYER', id: '["LAYER",16]' }, { layerId: 16, layerType: 'PLANE', layerName: 'Inner2', use: true }),
+		rec({ type: 'LAYER', id: '["LAYER",15]' }, { layerId: 15, layerType: 'PLANE', layerName: 'Inner1', use: true }),
+		rec({ type: 'LAYER', id: '["LAYER",2]' }, { layerId: 2, layerType: 'BOTTOM', layerName: 'Bottom Layer', use: true }),
+		rec({ type: 'LAYER_PHYS', id: '["LAYER_PHYS",1]' }, { thickness: 1.379, zIndex: 1000 }),
+		rec({ type: 'LAYER_PHYS', id: '["LAYER_PHYS",361]' }, { material: 'PP', thickness: 7.5, permittivity: 4.4, zIndex: 1001 }),
+		rec({ type: 'LAYER_PHYS', id: '["LAYER_PHYS",15]' }, { thickness: 0.689, zIndex: 1002 }),
+		rec({ type: 'LAYER_PHYS', id: '["LAYER_PHYS",362]' }, { material: 'FR4', thickness: 44.0, permittivity: 4.5, zIndex: 1003 }),
+		rec({ type: 'LAYER_PHYS', id: '["LAYER_PHYS",16]' }, { thickness: 0.689, zIndex: 1004 }),
+		rec({ type: 'LAYER_PHYS', id: '["LAYER_PHYS",363]' }, { material: 'PP', thickness: 7.5, permittivity: 4.4, zIndex: 1005 }),
+		rec({ type: 'LAYER_PHYS', id: '["LAYER_PHYS",2]' }, { thickness: 1.378, zIndex: 9000 }),
+	].join('\n');
+	const mock = install({});
+	mock.eda.pcb_Layer.getStackup = async () => ({
+		layers: [{ layerId: 1, layerName: 'Top Layer', layerType: 'TOP', kind: 'copper', material: '', thickness: 0.035, permittivity: 0, lossTangent: 0, isKeepIsland: true, zIndex: 1000 }],
+		totalThickness: 0,
+		unit: 'mm',
+	});
+	(mock.eda as Record<string, unknown>).sys_FileManager = { getDocumentSource: async () => doc };
+	const read = await boardModule.readBoard();
+	assert.deepEqual(read.stackup.copper.map(c => c.id), [1, 15, 16, 2]);
+	assert.ok(Math.abs(read.stackup.dielectrics[0].thicknessMm - 7.5 * 0.0254) < 1e-6);
+	assert.ok(Math.abs(read.stackup.dielectrics[1].thicknessMm - 44.0 * 0.0254) < 1e-6);
+	assert.ok(Math.abs(read.stackup.dielectrics[2].thicknessMm - 7.5 * 0.0254) < 1e-6);
+	assert.ok(!read.warnings.some(w => /does not give the layer stack|no layer stack/i.test(w)), read.warnings.join('\n'));
+	assert.ok(saved(mock).some(l => /stackup from document LAYER_PHYS records/.test(l)), saved(mock).join('\n'));
+});

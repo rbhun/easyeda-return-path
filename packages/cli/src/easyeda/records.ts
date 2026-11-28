@@ -9,7 +9,7 @@ export type Rec = { type: string; id: string; [k: string]: unknown };
 export const ARRAY_FIELDS: Record<string, string[]> = {
   DOCTYPE: ['docType'],
   LAYER: ['id', 'layerType', 'layerName', 'status'],
-  LAYER_PHYS: ['id', 'material', 'thickness', 'permittivity', 'lossTangent'],
+  LAYER_PHYS: ['id', 'material', 'thickness', 'permittivity', 'lossTangent', 'isKeepIsland', 'zIndex'],
   NET: ['id', 'netType'],
   LINE: ['id', 'groupId', 'netName', 'layerId', 'startX', 'startY', 'endX', 'endY', 'width'],
   ARC: ['id', 'groupId', 'netName', 'layerId', 'startX', 'startY', 'endX', 'endY', 'angle', 'width'],
