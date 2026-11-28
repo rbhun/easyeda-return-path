@@ -42,10 +42,10 @@ test('menu action reads the board through the API and draws temporary markers', 
 	assert.match(mock.messages[0], /^CLK: 11 finding\(s\)/m);
 	assert.match(mock.messages[0], /Current drawn where it flows, in the colour of the copper layer it flows in\. Forward \(the signal trace\): Top Layer yellow, Bottom Layer green, with a circle on each via it passes through\. Return: Top Layer magenta, Inner1 blue; on the trace where it runs in the copper of another layer, beside it in a pour on the trace's own layer\. White lines ±h from the trace bound half the return current in the plane under it\. Dashed white: hop between layers or into a part .*red over the trace: it crosses a gap, or has less than half the reference copper it needs/);
 	assert.match(mock.messages[0], /^CLK: clock at 16 MHz\. Edges ≈ 2\.0 ns .* it acts as a transmission line/m);
-	const pick = mock.wizardPages.find(p => /^Net to check and its speed/.test(p.prompt))!;
+	const pick = mock.wizardPages.find(p => /^Nets to check and each one/.test(p.prompt))!;
 	assert.equal(pick.kind, 'nets', 'net and speed on one page');
 	assert.deepEqual(pick.options.map(o => o.label), ['CLK · clock · 65 mm'], 'the selected net is offered with its kind and length');
-	assert.equal(pick.value, 'CLK');
+	assert.deepEqual(pick.value, ['CLK']);
 	const clk = pick.options[0] as unknown as { speed: string; speeds: { value: string; label: string }[] };
 	assert.equal(clk.speed, String(16e6), 'prefilled with the usual speed of a clock');
 	assert.ok(clk.speeds.every(s => /^\S.* \(edges ≈ [\d.]+ ns\)$/.test(s.label) && !s.label.includes('${')), 'speed labels are filled in');
@@ -97,12 +97,79 @@ test('Back on the driver page returns to the net page with the earlier net and s
 	await ext.showReturnPath();
 	const nets = mock.wizardPages.filter(p => p.kind === 'nets');
 	assert.equal(nets.length, 2, 'the net page is shown again');
-	assert.equal(nets[1].value, 'CLK');
+	assert.deepEqual(nets[1].value, ['CLK']);
 	assert.equal(nets[1].options[0].speed, '4000000', 'with the speed given before');
 	assert.equal(mock.wizard.opens, 1, 'in the same window');
 	assert.match(mock.messages[0], /^CLK: clock at 4 MHz\./m);
 	assert.match(mock.messages[0], /Driver: U2\./);
 	assert.ok(mock.logs.some(l => /wizard: back/.test(l.message)));
+});
+
+test('HF check nets page is multi-select with Select all; two nets score without a driver question each', async () => {
+	const b = demoBoard();
+	// A second signal net so two can be ticked: copy CLK's copper and pads as DATA.
+	for (const t of [...b.tracks]) {
+		if (t.net !== 'CLK')
+			continue;
+		b.tracks.push({ ...t, id: `data-${t.id}`, net: 'DATA' });
+	}
+	for (const p of [...b.pads]) {
+		if (p.net !== 'CLK')
+			continue;
+		b.pads.push({ ...p, id: `data-${p.id}`, net: 'DATA', number: `D${p.number}` });
+	}
+	if (!b.nets.includes('DATA'))
+		b.nets.push('DATA');
+	const mock = createMockEda(b, 'CLK', [], (d) => {
+		if (d.kind === 'nets') {
+			const page = mock.wizardPages.find(p => p.kind === 'nets');
+			const speed = (net: string) => page?.options.find(o => o.value === net)?.speed ?? String(16e6);
+			assert.ok(d.options.some(o => o.value === 'CLK') && d.options.some(o => o.value === 'DATA'), 'both nets are listed');
+			return ['CLK', speed('CLK'), 'DATA', speed('DATA')];
+		}
+		return d.dflt;
+	});
+	(globalThis as Record<string, unknown>).eda = mock.eda;
+	await ext.showReturnPath();
+	const pick = mock.wizardPages.find(p => p.kind === 'nets')!;
+	assert.equal(pick.labels.all, 'Select all');
+	assert.match(pick.prompt, /Tick several, or Select all/);
+	assert.ok(!mock.dialogs.some(d => /Which part drives/.test(d.prompt)), 'no per-net driver question for a multi-select run');
+	assert.match(mock.messages[0], /^Return paths: \d+\/100 — (Good|Fair|Needs work)\./);
+	const score = JSON.parse(String(mock.storage.get('hfReturnChecks') ?? '[]')) as { net: string; score: number }[];
+	assert.deepEqual(score.map(c => c.net).sort(), ['CLK', 'DATA']);
+});
+
+test('more than ten nets: scores only, worst to best, no findings text', async () => {
+	const b = demoBoard();
+	const names: string[] = [];
+	for (let i = 0; i < 11; i++) {
+		const net = `S${i}`;
+		names.push(net);
+		b.nets.push(net);
+		const y = 5 + i * 0.5;
+		b.tracks.push({ id: `t-${net}`, net, layer: b.stackup.copper[0].id, a: { x: 2, y }, b: { x: 20, y }, width: 0.2 });
+		b.pads.push(
+			{ id: `a-${net}`, net, layer: b.stackup.copper[0].id, number: '1', at: { x: 2, y }, shape: [], holeDiameter: 0, componentId: 'u1', pinName: 'OUT' },
+			{ id: `b-${net}`, net, layer: b.stackup.copper[0].id, number: '1', at: { x: 20, y }, shape: [], holeDiameter: 0, componentId: 'u2', pinName: 'IN' },
+		);
+	}
+	const mock = createMockEda(b, 'S0', [], (d) => {
+		if (d.kind === 'nets')
+			return names.flatMap(n => [n, String(16e6)]);
+		return d.dflt;
+	});
+	(globalThis as Record<string, unknown>).eda = mock.eda;
+	await ext.showReturnPath();
+	assert.ok(mock.logs.some(l => /11 nets \(scores only\)/.test(l.message)));
+	const lines = mock.messages[0].split('\n');
+	assert.match(lines[0], /^Return paths: \d+\/100/);
+	const scored = lines.slice(1).filter(l => /^S\d+: \d+\/100 /.test(l));
+	assert.equal(scored.length, 11, 'one score line per net');
+	const scores = scored.map(l => Number(/^S\d+: (\d+)/.exec(l)![1]));
+	assert.deepEqual(scores, [...scores].sort((a, b) => a - b), 'worst to best');
+	assert.ok(!lines.some(l => /finding\(s\)/.test(l)), 'no detailed findings in a scores-only result');
+	assert.equal(mock.markers.length, 0, 'no overlay when scores only');
 });
 
 test('without the wizard window the net and its speed are asked in two system dialogs, with a typed speed', async () => {
@@ -142,7 +209,7 @@ test('net names in another letter case are the same net, as in EasyEDA: the sele
 	const mock = createMockEda(mixed, 'clk', [], d => (/Which part drives/.test(d.prompt) ? 'U1' : d.dflt));
 	(globalThis as Record<string, unknown>).eda = mock.eda;
 	await ext.showReturnPath();
-	assert.equal(mock.wizardPages.find(p => p.kind === 'nets')?.value, 'CLK', 'the selected clk is the board net CLK');
+	assert.deepEqual(mock.wizardPages.find(p => p.kind === 'nets')?.value, ['CLK'], 'the selected clk is the board net CLK');
 	assert.match(mock.messages[0], /^Return paths: \d+\/100 — (Good|Fair|Needs work)\./);
 	assert.match(mock.messages[0], /^CLK: 11 finding\(s\)/m);
 	assert.deepEqual(mock.messages[0].split('\n').filter(l => l.startsWith('[')), expected);

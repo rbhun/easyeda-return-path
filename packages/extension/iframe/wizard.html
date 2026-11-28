@@ -287,14 +287,24 @@
 						focus = total;
 						draw();
 					} else if (q.kind === 'nets') {
-						// One row per net: pick it, and its speed (the usual one for its kind is preselected).
+						// One row per net: tick several, each with its speed (the usual one for its kind is preselected).
 						var hzOk = /^(\d+(?:[.,]\d+)?)\s*([kKmMgG]?)(?:hz|Hz|HZ|b\/s|bps|baud)?$/;
 						var OTHER = '__other__';
+						var picked = Array.isArray(q.value) ? q.value : (q.value ? [q.value] : []);
 						var nets = [];
-						var nl = el('ul', { role: 'radiogroup' });
-						var mark = function () { nets.forEach(function (n) { n.li.classList.toggle('on', n.radio.checked); }); refresh(); };
+						var nl = el('ul', { role: 'group' });
+						var all = el('input', { type: 'checkbox', id: 'all' });
+						var count = el('span', { className: 'muted' });
+						var mark = function () {
+							var n = nets.filter(function (x) { return x.box.checked; }).length;
+							all.checked = n === nets.length && n > 0;
+							all.indeterminate = n > 0 && n < nets.length;
+							count.textContent = q.labels.count.replace('${1}', n).replace('${2}', nets.length);
+							nets.forEach(function (x) { x.li.classList.toggle('on', x.box.checked); });
+							refresh();
+						};
 						q.options.forEach(function (o) {
-							var radio = el('input', { type: 'radio', name: 'net', value: o.value, checked: o.value === q.value });
+							var box = el('input', { type: 'checkbox', name: 'net', value: o.value, checked: picked.indexOf(o.value) >= 0 });
 							var sel = el('select', {});
 							sel.setAttribute('aria-label', q.labels.speed + ' ' + o.value);
 							(o.speeds || []).forEach(function (sp) { sel.appendChild(el('option', { value: sp.value, textContent: sp.label, selected: sp.value === o.speed })); });
@@ -303,12 +313,11 @@
 							var custom = el('input', { type: 'text', spellcheck: false, placeholder: '400k', hidden: listed, value: listed ? '' : (o.speed || '') });
 							if (!listed) sel.value = OTHER;
 							var shown = function () { li.classList.toggle('other', sel.value === OTHER); sel.title = sel.selectedOptions[0] ? sel.selectedOptions[0].textContent : ''; };
-							var li = el('li', { className: 'net' }, [el('label', {}, [radio, el('span', { textContent: o.label, title: o.label })]), sel, custom]);
-							var n = { o: o, radio: radio, sel: sel, custom: custom, li: li };
+							var li = el('li', { className: 'net' }, [el('label', {}, [box, el('span', { textContent: o.label, title: o.label })]), sel, custom]);
+							var n = { o: o, box: box, sel: sel, custom: custom, li: li };
 							shown();
-							var pick = function () { radio.checked = true; mark(); };
-							radio.addEventListener('change', mark);
-							radio.addEventListener('dblclick', function () { $('ok').click(); });
+							var pick = function () { if (!box.checked) { box.checked = true; } mark(); };
+							box.addEventListener('change', mark);
 							sel.addEventListener('change', function () {
 								custom.hidden = sel.value !== OTHER;
 								shown();
@@ -319,18 +328,26 @@
 							nets.push(n);
 							nl.appendChild(li);
 						});
+						all.addEventListener('change', function () {
+							nets.forEach(function (n) { n.box.checked = all.checked; });
+							mark();
+						});
+						body.appendChild(el('div', { className: 'all' }, [el('label', { style: 'padding:0' }, [all, q.labels.all]), count]));
 						body.appendChild(nl);
-						var chosen = function () { return nets.filter(function (n) { return n.radio.checked; })[0]; };
+						var chosen = function () { return nets.filter(function (n) { return n.box.checked; }); };
 						read = function () {
-							var n = chosen();
-							return n ? [n.o.value, n.sel.value === OTHER ? n.custom.value.trim() : n.sel.value] : [];
+							var out = [];
+							chosen().forEach(function (n) {
+								out.push(n.o.value, n.sel.value === OTHER ? n.custom.value.trim() : n.sel.value);
+							});
+							return out;
 						};
 						valid = function () {
-							var n = chosen();
-							return !!n && (n.sel.value !== OTHER || hzOk.test(n.custom.value.trim()));
+							var c = chosen();
+							return c.length > 0 && c.every(function (n) { return n.sel.value !== OTHER || hzOk.test(n.custom.value.trim()); });
 						};
-						var c0 = chosen();
-						if (c0) { focus = c0.radio; setTimeout(function () { c0.li.scrollIntoView({ block: 'nearest' }); }); }
+						var c0 = chosen()[0];
+						if (c0) { focus = c0.box; setTimeout(function () { c0.li.scrollIntoView({ block: 'nearest' }); }); }
 						mark();
 					} else if (q.kind === 'input') {
 						var input = el('input', { type: 'text', value: q.value, spellcheck: false });

@@ -109,7 +109,11 @@ export function createMockEda(board: Board, selectedNet: string, planeLayers: nu
 			return;
 		wizardPages.push(q);
 		const options = q.options.map(o => ({ value: o.value, displayContent: o.label }));
-		const dflt = q.kind === 'select' ? q.value || undefined : q.kind === 'confirm' ? undefined : q.kind === 'currents' ? currentsText(q.options.map(o => o.value), q.value as string[]) : q.kind === 'nets' ? [q.value as string, q.options.find(o => o.value === q.value)?.speed ?? ''] : q.value;
+		const netsDflt = () => {
+			const selected = Array.isArray(q.value) ? q.value as string[] : q.value ? [q.value as string] : [];
+			return selected.flatMap(net => [net, q.options.find(o => o.value === net)?.speed ?? '']);
+		};
+		const dflt = q.kind === 'select' ? q.value || undefined : q.kind === 'confirm' ? undefined : q.kind === 'currents' ? currentsText(q.options.map(o => o.value), q.value as string[]) : q.kind === 'nets' ? netsDflt() : q.value;
 		dialogs.push({ kind: q.kind, prompt: q.prompt, options: options.map(o => o.value), dflt });
 		const v = answer({ kind: q.kind, prompt: q.prompt, title: q.title, options, dflt });
 		if (v === NO_ANSWER)

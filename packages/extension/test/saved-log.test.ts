@@ -87,7 +87,7 @@ test('after a restart Show Saved Log lists the stored lines and saves them as a 
 });
 
 test('without the external-interaction permission nothing fails and the log still goes to storage', async () => {
-	const mock = install({ fileSystem: 'denied' }, d => (/^(Net to check|Speed of)/.test(d.prompt) ? d.dflt : false));
+	const mock = install({ fileSystem: 'denied' }, d => (/^(Nets? to check|Speed of)/.test(d.prompt) ? d.dflt : false));
 	await ext.showReturnPath();
 	assert.equal(mock.files.size, 0);
 	assert.ok(saved(mock).some(l => l.includes('Return path: finished')));
