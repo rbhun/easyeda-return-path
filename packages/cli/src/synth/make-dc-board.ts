@@ -34,8 +34,8 @@ export function buildDcBoard(): { pcb: Line[]; fps: Record<string, FootprintPad[
     [52, 'SUBSTRATE', 'Dielectric3'],
   ];
   for (const [lid, type, name] of layers) push('LAYER', { layerType: type, layerName: name, status: 3 }, lid);
-  // Copper in oz: 1 oz outer, 0.5 oz inner.
-  for (const [lid, oz] of [[1, 1], [15, 0.5], [16, 0.5], [2, 1]]) push('LAYER_PHYS', { material: 'COPPER', thickness: oz, permittivity: 0, lossTangent: 0 }, lid);
+  // Copper LAYER_PHYS thickness is mil: 1.378 ≈ 1 oz outer, 0.689 ≈ ½ oz inner.
+  for (const [lid, mil] of [[1, 1.378], [15, 0.689], [16, 0.689], [2, 1.378]]) push('LAYER_PHYS', { material: 'COPPER', thickness: mil, permittivity: 0, lossTangent: 0 }, lid);
   push('LAYER_PHYS', { material: 'PP', thickness: 0.2104, permittivity: 4.4, lossTangent: 0.02 }, 50);
   push('LAYER_PHYS', { material: 'CORE', thickness: 1.065, permittivity: 4.6, lossTangent: 0.02 }, 51);
   push('LAYER_PHYS', { material: 'PP', thickness: 0.2104, permittivity: 4.4, lossTangent: 0.02 }, 52);

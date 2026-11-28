@@ -22,7 +22,10 @@ const IN1 = board.stackup.copper.find((l) => l.name === 'Inner1')!.id;
 const IN2 = board.stackup.copper.find((l) => l.name === 'Inner2')!.id;
 
 test('DC board: parser reads copper thickness and part names; wizard guess', () => {
-  assert.deepEqual(board.stackup.copper.map((l) => l.thicknessMm), [0.035, 0.0175, 0.0175, 0.035]);
+  assert.deepEqual(
+    board.stackup.copper.map((l) => Number(l.thicknessMm!.toFixed(5))),
+    [0.035, 0.0175, 0.0175, 0.035],
+  );
   assert.equal(board.components.find((c) => c.designator === 'U1')!.name, 'AMS1117-3.3');
   const g = guessRails(board);
   assert.deepEqual(g.grounds, ['GND']);

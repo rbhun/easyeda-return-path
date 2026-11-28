@@ -10,7 +10,7 @@ export interface DocumentStackup {
   dielectricIds: number[];
   /** True when every inter-layer dielectric came from LAYER_PHYS / SUBSTRATE records rather than defaults. */
   hasDielectrics: boolean;
-  /** True when copper layer order came from LAYER_PHYS zIndex records. */
+  /** True when copper layer order came from LAYER_PHYS record order (top-to-bottom in the file). */
   orderedByPhys: boolean;
   warnings: string[];
 }
@@ -210,11 +210,16 @@ function buildStackupDetailed(
     if (isFinite(id)) layerById.set(id, r);
   }
   const activeLayers = [...layerById.values()].filter((r) => num(r.status, 1) & 1);
+  // Preserve LAYER_PHYS file order: real EasyEDA exports list the stack top-to-bottom
+  // (e.g. 3,7,5,1,361,15,362,16,363,2,6,8,4). The trailing constant after isKeepIsland is not a zIndex.
+  const physOrdered: Array<{ id: number; phys: Rec }> = [];
   const phys = new Map<number, Rec>();
   for (const r of recs) {
     if (r.type !== 'LAYER_PHYS') continue;
     const id = recId(r);
-    if (isFinite(id)) phys.set(id, r);
+    if (!isFinite(id) || phys.has(id)) continue;
+    phys.set(id, r);
+    physOrdered.push({ id, phys: r });
   }
 
   const top = activeLayers.find((l) => l.layerType === 'TOP') ?? { type: 'LAYER', id: String(LAYER_TOP), layerType: 'TOP', layerName: 'Top Layer' };
@@ -238,30 +243,29 @@ function buildStackupDetailed(
   let seq: StackEntry[];
   let orderedByPhys = false;
 
-  const physZ = (id: number): number => num(phys.get(id)?.zIndex, NaN);
-  const topZ = physZ(recId(top));
-  const bottomZ = physZ(recId(bottom));
-  const copperHaveZ = isFinite(topZ) && isFinite(bottomZ) && topZ !== bottomZ && activeCopper.every((l) => isFinite(physZ(recId(l))));
+  const topId = recId(top);
+  const bottomId = recId(bottom);
+  const topPhysIdx = physOrdered.findIndex((e) => e.id === topId);
+  const bottomPhysIdx = physOrdered.findIndex((e) => e.id === bottomId);
+  const fromPhysOrder =
+    topPhysIdx >= 0 &&
+    bottomPhysIdx > topPhysIdx &&
+    physOrdered.slice(topPhysIdx + 1, bottomPhysIdx).some((e) => isDielectricPhys(e.id, e.phys));
 
-  if (copperHaveZ) {
+  if (fromPhysOrder) {
+    // Prefer LAYER_PHYS record order: copper + dielectrics between Top and Bottom inclusive.
     orderedByPhys = true;
-    const minZ = Math.min(topZ, bottomZ);
-    const maxZ = Math.max(topZ, bottomZ);
-    const dir = topZ < bottomZ ? 1 : -1;
-    const keyed: Array<StackEntry & { zIndex: number }> = [];
-    for (const l of activeCopper) {
-      const id = recId(l);
-      keyed.push({ kind: 'copper', id, name: copperName(l, id), phys: phys.get(id), zIndex: physZ(id) });
+    seq = [];
+    for (const { id, phys: p } of physOrdered.slice(topPhysIdx, bottomPhysIdx + 1)) {
+      const copper = activeCopperById.get(id);
+      if (copper) {
+        seq.push({ kind: 'copper', id, name: copperName(copper, id), phys: p });
+        continue;
+      }
+      if (isDielectricPhys(id, p)) seq.push({ kind: 'dielectric', id, name: dielectricName(id, p), phys: p });
     }
-    for (const [id, p] of phys) {
-      const pz = num(p.zIndex, NaN);
-      if (!isFinite(pz) || pz <= minZ || pz >= maxZ) continue;
-      if (!isDielectricPhys(id, p)) continue;
-      keyed.push({ kind: 'dielectric', id, name: dielectricName(id, p), phys: p, zIndex: pz });
-    }
-    keyed.sort((a, b) => (a.zIndex - b.zIndex) * dir || a.id - b.id);
-    seq = keyed;
   } else if (activeLayers.some((l) => l.layerType === 'SUBSTRATE')) {
+    // Synthetic / older files: active SUBSTRATE LAYER records between copper in LAYER file order.
     const middle = activeLayers.filter((l) => l.layerType === 'SIGNAL' || l.layerType === 'PLANE' || l.layerType === 'SUBSTRATE');
     seq = [top, ...middle, bottom].map((l) => {
       const id = recId(l);
@@ -270,6 +274,7 @@ function buildStackupDetailed(
         : { kind: 'copper' as const, id, name: copperName(l, id), phys: phys.get(id) };
     });
   } else {
+    // Last fallback: numeric inner-layer ID order (15, 16, …) with matching LAYER_PHYS dielectrics when present.
     const orderedCopper: Rec[] = [top, ...[...activeInnerCopper].sort((a, b) => recId(a) - recId(b)), bottom];
     const physDielectrics = [...phys.entries()]
       .filter(([id, p]) => isDielectricPhys(id, p) && (layerById.get(id)?.layerType === 'SUBSTRATE' || (!layerById.has(id) && id >= 300)))
@@ -340,17 +345,15 @@ function buildStackupDetailed(
     warnings.push(`The file has no layer stack; assuming a 1.6 mm board with dielectrics of ${gaps.map((g) => `${g} mm`).join(', ')}.`);
   }
   if (subThk.length) warnings.push(`LAYER_PHYS dielectric thickness read as ${unit}.`);
-  if (copper.some((c) => c.thicknessMm)) warnings.push('LAYER_PHYS copper thickness read as oz (0.25–6), mm (< 0.25) or µm (> 6); unverified against a real export.');
+  if (copper.some((c) => c.thicknessMm)) warnings.push('LAYER_PHYS copper thickness read as mil (1.378 ≈ 1 oz).');
   const hasDielectrics = dielectrics.length > 0 && !anyAssumed && subThk.length > 0;
   return { stackup: { copper, dielectrics }, dielectricIds, hasDielectrics, orderedByPhys };
 }
 
-/** Copper LAYER_PHYS thickness: the unit is undocumented, so guess it from the magnitude. */
+/** Copper LAYER_PHYS thickness is mil (live getStackup() reports unit: "mil"; 1.378 mil ≈ 1 oz, 0.598 mil ≈ ½ oz). */
 function copperThicknessMm(t: number): number | undefined {
   if (!isFinite(t) || t <= 0) return undefined;
-  if (t < 0.25) return t;
-  if (t <= 6) return t * 0.035;
-  return t / 1000;
+  return t * MIL;
 }
 
 interface Xform {

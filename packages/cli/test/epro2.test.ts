@@ -80,7 +80,7 @@ test('.epro2 pin names by designator, through the device of each PCB component a
   assert.deepEqual([...names.byDevice.get('dev1') ?? []], [['1', 'GND']]);
 });
 
-test('4-layer .epro2: LAYER_PHYS zIndex sets Top → Inner1 → Inner2 → Bottom order and dielectrics 361–363 without SUBSTRATE LAYER records', () => {
+test('4-layer .epro2: LAYER_PHYS record order (3,7,5,1,361,15,362,16,363,2,6,8,4) sets Top → Inner1 → Inner2 → Bottom and dielectrics without SUBSTRATE LAYER records', () => {
   const pcb = [
     line({ type: 'DOCHEAD', ticket: 1 }, { docType: 'PCB', uuid: 'pcb4' }),
     // Scrambled LAYER file order: Inner2 (16) appears before Inner1 (15), and no active SUBSTRATE LAYER records exist.
@@ -90,22 +90,26 @@ test('4-layer .epro2: LAYER_PHYS zIndex sets Top → Inner1 → Inner2 → Botto
     line({ type: 'LAYER', id: '["LAYER",4]' }, { layerId: 4, layerType: 'BOT_SILK', layerName: 'Bottom Silkscreen', use: true }),
     line({ type: 'LAYER', id: '["LAYER",5]' }, { layerId: 5, layerType: 'TOP_SOLDER_MASK', layerName: 'Top Solder Mask', use: true }),
     line({ type: 'LAYER', id: '["LAYER",6]' }, { layerId: 6, layerType: 'BOT_SOLDER_MASK', layerName: 'Bottom Solder Mask', use: true }),
+    line({ type: 'LAYER', id: '["LAYER",7]' }, { layerId: 7, layerType: 'TOP_PASTE_MASK', layerName: 'Top Paste Mask', use: true }),
+    line({ type: 'LAYER', id: '["LAYER",8]' }, { layerId: 8, layerType: 'BOT_PASTE_MASK', layerName: 'Bottom Paste Mask', use: true }),
     line({ type: 'LAYER', id: '["LAYER",16]' }, { layerId: 16, layerType: 'PLANE', layerName: 'Inner2', use: true }),
     line({ type: 'LAYER', id: '["LAYER",15]' }, { layerId: 15, layerType: 'PLANE', layerName: 'Inner1', use: true }),
     line({ type: 'LAYER', id: '["LAYER",17]' }, { layerId: 17, layerType: 'SIGNAL', layerName: 'Inner3', use: false }),
     line({ type: 'LAYER', id: '["LAYER",361]' }, { layerId: 361, layerType: 'SUBSTRATE', layerName: 'Dielectric1', use: false }),
-    // Outer non-copper LAYER_PHYS outside Top..Bottom must be excluded; 361–363 between copper layers are dielectrics.
-    line({ type: 'LAYER_PHYS', id: '["LAYER_PHYS",3]' }, { material: null, thickness: 0, permittivity: null, lossTangent: null, zIndex: 1 }),
-    line({ type: 'LAYER_PHYS', id: '["LAYER_PHYS",5]' }, { material: '', thickness: 0.394, permittivity: 3.3, lossTangent: 0.02, zIndex: 3 }),
-    line({ type: 'LAYER_PHYS', id: '["LAYER_PHYS",1]' }, { material: null, thickness: 1.379, permittivity: null, lossTangent: null, zIndex: 1000 }),
-    line({ type: 'LAYER_PHYS', id: '["LAYER_PHYS",361]' }, { material: 'PP', thickness: 7.5, permittivity: 4.4, lossTangent: 0.02, zIndex: 1001 }),
-    line({ type: 'LAYER_PHYS', id: '["LAYER_PHYS",15]' }, { material: null, thickness: 0.689, permittivity: null, lossTangent: null, zIndex: 1002 }),
-    line({ type: 'LAYER_PHYS', id: '["LAYER_PHYS",362]' }, { material: 'FR4', thickness: 44.0, permittivity: 4.5, lossTangent: 0.02, zIndex: 1003 }),
-    line({ type: 'LAYER_PHYS', id: '["LAYER_PHYS",16]' }, { material: null, thickness: 0.689, permittivity: null, lossTangent: null, zIndex: 1004 }),
-    line({ type: 'LAYER_PHYS', id: '["LAYER_PHYS",363]' }, { material: 'PP', thickness: 7.5, permittivity: 4.4, lossTangent: 0.02, zIndex: 1005 }),
-    line({ type: 'LAYER_PHYS', id: '["LAYER_PHYS",2]' }, { material: null, thickness: 1.378, permittivity: null, lossTangent: null, zIndex: 9000 }),
-    line({ type: 'LAYER_PHYS', id: '["LAYER_PHYS",6]' }, { material: '', thickness: 0.394, permittivity: 3.3, lossTangent: 0.02, zIndex: 10000 }),
-    line({ type: 'LAYER_PHYS', id: '["LAYER_PHYS",4]' }, { material: null, thickness: 0, permittivity: null, lossTangent: null, zIndex: 10002 }),
+    // Real EasyEDA export LAYER_PHYS order (top-to-bottom). The trailing constant after isKeepIsland is 1 on every record, not a zIndex.
+    line({ type: 'LAYER_PHYS', id: '["LAYER_PHYS",3]' }, { material: null, thickness: 0, permittivity: null, lossTangent: null, isKeepIsland: true }),
+    line({ type: 'LAYER_PHYS', id: '["LAYER_PHYS",7]' }, { material: null, thickness: 0, permittivity: null, lossTangent: null, isKeepIsland: true }),
+    line({ type: 'LAYER_PHYS', id: '["LAYER_PHYS",5]' }, { material: '', thickness: 0.394, permittivity: 3.3, lossTangent: 0.02, isKeepIsland: true }),
+    line({ type: 'LAYER_PHYS', id: '["LAYER_PHYS",1]' }, { material: null, thickness: 1.378, permittivity: null, lossTangent: null, isKeepIsland: true }),
+    line({ type: 'LAYER_PHYS', id: '["LAYER_PHYS",361]' }, { material: 'PP', thickness: 7.5, permittivity: 4.4, lossTangent: 0.02, isKeepIsland: true }),
+    line({ type: 'LAYER_PHYS', id: '["LAYER_PHYS",15]' }, { material: null, thickness: 0.689, permittivity: null, lossTangent: null, isKeepIsland: true }),
+    line({ type: 'LAYER_PHYS', id: '["LAYER_PHYS",362]' }, { material: 'FR4', thickness: 44.0, permittivity: 4.5, lossTangent: 0.02, isKeepIsland: true }),
+    line({ type: 'LAYER_PHYS', id: '["LAYER_PHYS",16]' }, { material: null, thickness: 0.689, permittivity: null, lossTangent: null, isKeepIsland: true }),
+    line({ type: 'LAYER_PHYS', id: '["LAYER_PHYS",363]' }, { material: 'PP', thickness: 7.5, permittivity: 4.4, lossTangent: 0.02, isKeepIsland: true }),
+    line({ type: 'LAYER_PHYS', id: '["LAYER_PHYS",2]' }, { material: null, thickness: 1.378, permittivity: null, lossTangent: null, isKeepIsland: true }),
+    line({ type: 'LAYER_PHYS', id: '["LAYER_PHYS",6]' }, { material: '', thickness: 0.394, permittivity: 3.3, lossTangent: 0.02, isKeepIsland: true }),
+    line({ type: 'LAYER_PHYS', id: '["LAYER_PHYS",8]' }, { material: null, thickness: 0, permittivity: null, lossTangent: null, isKeepIsland: true }),
+    line({ type: 'LAYER_PHYS', id: '["LAYER_PHYS",4]' }, { material: null, thickness: 0, permittivity: null, lossTangent: null, isKeepIsland: true }),
     line({ type: 'NET', id: '["NET","GND"]' }, {}),
     line({ type: 'NET', id: '["NET","SIG_TOP"]' }, {}),
     line({ type: 'NET', id: '["NET","SIG_BOT"]' }, {}),
@@ -126,7 +130,9 @@ test('4-layer .epro2: LAYER_PHYS zIndex sets Top → Inner1 → Inner2 → Botto
   assert.ok(Math.abs(b.stackup.dielectrics[0].thicknessMm - 7.5 * 0.0254) < 1e-6);
   assert.ok(Math.abs(b.stackup.dielectrics[1].thicknessMm - 44.0 * 0.0254) < 1e-6);
   assert.ok(Math.abs(b.stackup.dielectrics[2].thicknessMm - 7.5 * 0.0254) < 1e-6);
+  assert.ok(Math.abs(b.stackup.copper[0].thicknessMm! - 1.378 * 0.0254) < 1e-6, 'copper thickness is mil');
   assert.ok(!b.warnings.some((w) => /no layer stack/i.test(w)), b.warnings.join('\n'));
+  assert.ok(b.warnings.some((w) => /copper thickness read as mil/.test(w)), b.warnings.join('\n'));
 
   // Top chain's nearest plane is Inner1 (sees the slot); Bottom chain's nearest plane is Inner2 (solid, no gap).
   const topAn = analyzeNet(b, 'SIG_TOP');
@@ -144,11 +150,11 @@ test('2-layer .epro2 with inactive SUBSTRATE LAYER 361 reads h from LAYER_PHYS w
     line({ type: 'LAYER', id: '["LAYER",1]' }, { layerId: 1, layerType: 'TOP', layerName: 'Top Layer', use: true }),
     line({ type: 'LAYER', id: '["LAYER",2]' }, { layerId: 2, layerType: 'BOTTOM', layerName: 'Bottom Layer', use: true }),
     line({ type: 'LAYER', id: '["LAYER",361]' }, { layerId: 361, layerType: 'SUBSTRATE', layerName: 'Dielectric1', use: false }),
-    line({ type: 'LAYER_PHYS', id: '["LAYER_PHYS",5]' }, { material: '', thickness: 0.394, permittivity: 3.3, lossTangent: 0.02, zIndex: 3 }),
-    line({ type: 'LAYER_PHYS', id: '["LAYER_PHYS",1]' }, { material: null, thickness: 1.379, permittivity: null, lossTangent: null, zIndex: 1000 }),
-    line({ type: 'LAYER_PHYS', id: '["LAYER_PHYS",361]' }, { material: 'FR4', thickness: 59.449, permittivity: 4.5, lossTangent: 0, zIndex: 1001 }),
-    line({ type: 'LAYER_PHYS', id: '["LAYER_PHYS",2]' }, { material: null, thickness: 1.378, permittivity: null, lossTangent: null, zIndex: 9000 }),
-    line({ type: 'LAYER_PHYS', id: '["LAYER_PHYS",6]' }, { material: '', thickness: 0.394, permittivity: 3.3, lossTangent: 0.02, zIndex: 10000 }),
+    line({ type: 'LAYER_PHYS', id: '["LAYER_PHYS",5]' }, { material: '', thickness: 0.394, permittivity: 3.3, lossTangent: 0.02, isKeepIsland: true }),
+    line({ type: 'LAYER_PHYS', id: '["LAYER_PHYS",1]' }, { material: null, thickness: 1.378, permittivity: null, lossTangent: null, isKeepIsland: true }),
+    line({ type: 'LAYER_PHYS', id: '["LAYER_PHYS",361]' }, { material: 'FR4', thickness: 59.449, permittivity: 4.5, lossTangent: 0, isKeepIsland: true }),
+    line({ type: 'LAYER_PHYS', id: '["LAYER_PHYS",2]' }, { material: null, thickness: 1.378, permittivity: null, lossTangent: null, isKeepIsland: true }),
+    line({ type: 'LAYER_PHYS', id: '["LAYER_PHYS",6]' }, { material: '', thickness: 0.394, permittivity: 3.3, lossTangent: 0.02, isKeepIsland: true }),
   ].join('\n');
   const b = parseEasyEdaPcb({ pcb });
   assert.deepEqual(b.stackup.copper.map((c) => c.id), [1, 2]);
@@ -157,7 +163,7 @@ test('2-layer .epro2 with inactive SUBSTRATE LAYER 361 reads h from LAYER_PHYS w
   assert.ok(!b.warnings.some((w) => /no layer stack/i.test(w)), b.warnings.join('\n'));
 });
 
-test('out-of-order inner LAYER records without LAYER_PHYS zIndex still order Inner1 before Inner2', () => {
+test('out-of-order inner LAYER records without LAYER_PHYS still fall back to ID order Inner1 before Inner2', () => {
   const pcb = [
     line({ type: 'LAYER', id: '["LAYER",1]' }, { layerId: 1, layerType: 'TOP', layerName: 'Top Layer', use: true }),
     line({ type: 'LAYER', id: '["LAYER",16]' }, { layerId: 16, layerType: 'PLANE', layerName: 'Inner2', use: true }),

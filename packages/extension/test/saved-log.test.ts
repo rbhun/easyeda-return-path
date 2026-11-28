@@ -409,13 +409,13 @@ test('when getStackup is short, readBoard reads copper order and dielectrics fro
 		rec({ type: 'LAYER', id: '["LAYER",16]' }, { layerId: 16, layerType: 'PLANE', layerName: 'Inner2', use: true }),
 		rec({ type: 'LAYER', id: '["LAYER",15]' }, { layerId: 15, layerType: 'PLANE', layerName: 'Inner1', use: true }),
 		rec({ type: 'LAYER', id: '["LAYER",2]' }, { layerId: 2, layerType: 'BOTTOM', layerName: 'Bottom Layer', use: true }),
-		rec({ type: 'LAYER_PHYS', id: '["LAYER_PHYS",1]' }, { thickness: 1.379, zIndex: 1000 }),
-		rec({ type: 'LAYER_PHYS', id: '["LAYER_PHYS",361]' }, { material: 'PP', thickness: 7.5, permittivity: 4.4, zIndex: 1001 }),
-		rec({ type: 'LAYER_PHYS', id: '["LAYER_PHYS",15]' }, { thickness: 0.689, zIndex: 1002 }),
-		rec({ type: 'LAYER_PHYS', id: '["LAYER_PHYS",362]' }, { material: 'FR4', thickness: 44.0, permittivity: 4.5, zIndex: 1003 }),
-		rec({ type: 'LAYER_PHYS', id: '["LAYER_PHYS",16]' }, { thickness: 0.689, zIndex: 1004 }),
-		rec({ type: 'LAYER_PHYS', id: '["LAYER_PHYS",363]' }, { material: 'PP', thickness: 7.5, permittivity: 4.4, zIndex: 1005 }),
-		rec({ type: 'LAYER_PHYS', id: '["LAYER_PHYS",2]' }, { thickness: 1.378, zIndex: 9000 }),
+		rec({ type: 'LAYER_PHYS', id: '["LAYER_PHYS",1]' }, { thickness: 1.379 }),
+		rec({ type: 'LAYER_PHYS', id: '["LAYER_PHYS",361]' }, { material: 'PP', thickness: 7.5, permittivity: 4.4 }),
+		rec({ type: 'LAYER_PHYS', id: '["LAYER_PHYS",15]' }, { thickness: 0.689 }),
+		rec({ type: 'LAYER_PHYS', id: '["LAYER_PHYS",362]' }, { material: 'FR4', thickness: 44.0, permittivity: 4.5 }),
+		rec({ type: 'LAYER_PHYS', id: '["LAYER_PHYS",16]' }, { thickness: 0.689 }),
+		rec({ type: 'LAYER_PHYS', id: '["LAYER_PHYS",363]' }, { material: 'PP', thickness: 7.5, permittivity: 4.4 }),
+		rec({ type: 'LAYER_PHYS', id: '["LAYER_PHYS",2]' }, { thickness: 1.378 }),
 	].join('\n');
 	const mock = install({});
 	mock.eda.pcb_Layer.getStackup = async () => ({

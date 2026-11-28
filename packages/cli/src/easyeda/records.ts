@@ -9,7 +9,8 @@ export type Rec = { type: string; id: string; [k: string]: unknown };
 export const ARRAY_FIELDS: Record<string, string[]> = {
   DOCTYPE: ['docType'],
   LAYER: ['id', 'layerType', 'layerName', 'status'],
-  LAYER_PHYS: ['id', 'material', 'thickness', 'permittivity', 'lossTangent', 'isKeepIsland', 'zIndex'],
+  // Real exports put a constant (always 1) after isKeepIsland; that field is not a zIndex.
+  LAYER_PHYS: ['id', 'material', 'thickness', 'permittivity', 'lossTangent', 'isKeepIsland'],
   NET: ['id', 'netType'],
   LINE: ['id', 'groupId', 'netName', 'layerId', 'startX', 'startY', 'endX', 'endY', 'width'],
   ARC: ['id', 'groupId', 'netName', 'layerId', 'startX', 'startY', 'endX', 'endY', 'angle', 'width'],

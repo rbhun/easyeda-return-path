@@ -36,7 +36,7 @@ export function buildTwoLayerBoard(variant: TwoLayerVariant): { pcb: Line[]; fps
     [50, 'SUBSTRATE', 'Dielectric1'],
   ];
   for (const [lid, type, name] of layers) push('LAYER', { layerType: type, layerName: name, status: 3 }, lid);
-  for (const lid of [1, 2]) push('LAYER_PHYS', { material: 'COPPER', thickness: 1, permittivity: 0, lossTangent: 0 }, lid);
+  for (const lid of [1, 2]) push('LAYER_PHYS', { material: 'COPPER', thickness: 1.378, permittivity: 0, lossTangent: 0 }, lid);
   push('LAYER_PHYS', { material: 'CORE', thickness: 1.5, permittivity: 4.5, lossTangent: 0.02 }, 50);
 
   for (const net of ['VBUS', '3V3', 'GND']) push('NET', { netType: 'Power' }, net);

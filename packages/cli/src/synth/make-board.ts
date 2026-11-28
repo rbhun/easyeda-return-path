@@ -89,8 +89,8 @@ export function buildBoard(variant: 'demo' | 'fixed'): { pcb: Line[]; fps: Recor
     [52, 'SUBSTRATE', 'Dielectric3'],
   ];
   for (const [lid, type, name] of layers) push('LAYER', { layerType: type, layerName: name, status: 3 }, lid);
-  // JLC04161H-7628-like stack, thickness in mm.
-  for (const lid of [1, 15, 16, 2]) push('LAYER_PHYS', { material: 'COPPER', thickness: 1, permittivity: 0, lossTangent: 0 }, lid);
+  // JLC04161H-7628-like stack; copper LAYER_PHYS thickness is mil (1.378 ≈ 1 oz).
+  for (const lid of [1, 15, 16, 2]) push('LAYER_PHYS', { material: 'COPPER', thickness: 1.378, permittivity: 0, lossTangent: 0 }, lid);
   push('LAYER_PHYS', { material: 'PP', thickness: 0.2104, permittivity: 4.4, lossTangent: 0.02 }, 50);
   push('LAYER_PHYS', { material: 'CORE', thickness: 1.065, permittivity: 4.6, lossTangent: 0.02 }, 51);
   push('LAYER_PHYS', { material: 'PP', thickness: 0.2104, permittivity: 4.4, lossTangent: 0.02 }, 52);
