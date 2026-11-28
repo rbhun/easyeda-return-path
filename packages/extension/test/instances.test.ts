@@ -176,7 +176,7 @@ test('Open Panel in a new instance while the page of a gone instance is still op
 	mock.panelSend({ cmd: 'clear' });
 	await settle(() => p.states.at(-1).overlay === 'none');
 	assert.equal(mock.markers.length, 0, 'Clear reaches the new owner, which took over the drawing');
-	assert.match(p.states.at(-1).result.lines[0], /^3V3 \/ GND/);
+	assert.equal(p.states.at(-1).result, undefined, 'Clear removes the saved results as well as the trace');
 	p.close();
 });
 

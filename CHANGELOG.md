@@ -2,6 +2,13 @@
 
 Every change raises the patch number (`0.1.x`) and adds an entry here, newest first. The major and minor numbers change only when the owner declares a milestone; that entry's heading then ends with `- Milestone: <name>`. One version covers the whole repository: `packages/extension/extension.json` and every workspace `package.json` carry it, and the `.eext` file name includes it. `npm run check:version` checks this, and CI checks on pull requests that only the patch number went up (unless a milestone is declared).
 
+## [0.1.89] - 2026-11-28
+
+From Balazs: the panel listed every net checked so far, and he had run only one. Each saved result now has its own delete, and Clear removes them all together with the drawing.
+
+- **Each result has a ×.** It removes that net from the saved board score. When that net is the one drawn, its trace goes too; another net's trace stays. A choke that only joined the deleted net is dropped from the nets that remain.
+- **Clear removes every saved result and the trace**, including markers an earlier version left. The result text goes with them. Rerun last still repeats the last analysis.
+
 ## [0.1.88] - 2026-11-28
 
 From Balazs: `mcp.rcp.checkNet` reported multi-millimetre plane voids on Bottom traces over Inner2 where the pour has copper fingers inside a hole. The fingers were in the fill, and the check still reported the hole.

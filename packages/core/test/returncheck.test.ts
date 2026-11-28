@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
 import { test } from 'node:test';
-import { analyzeNet, assignChokes, checkReturn, guessDrive, guessEdge, rect, viewOf, withProps, worseEnd, type Analysis, type Board, type NetCheck, type Pad, type Path } from '../src/index.js';
+import { analyzeNet, assignChokes, checkReturn, dropCheck, guessDrive, guessEdge, rect, viewOf, withProps, worseEnd, type Analysis, type Board, type NetCheck, type Pad, type Path } from '../src/index.js';
 
 const TOP = 1;
 const BOT = 2;
@@ -322,5 +322,30 @@ test('dongle CS and RAD_RX match the check', { skip: !existsSync(DONGLE) }, asyn
   assert.ok(rx.score < 70, `RAD_RX score ${rx.score}`);
   const gnd = rx.closures.find((c) => c.kind === 'gnd');
   assert.ok(gnd && rx.driver === 'U16', JSON.stringify(gnd));
-  assert.ok(!/U12/.test(gnd!.text));
+	assert.ok(!/U12/.test(gnd!.text));
+});
+
+test('dropCheck removes that net and a choke that no longer joins two nets', () => {
+	const { board, analysis } = bare([{ x: 0, y: 0 }, { x: 40, y: 0 }], [{ x: 0, y: 0 }, { x: 40, y: 0 }]);
+	const base = checkReturn(board, analysis, { edge: 'normal', drive: 'push-pull' });
+	const at = { x: 1, y: 1 };
+	const choke = { at, nets: ['SIG', 'OTHER'], severity: 2, width: 0.2 };
+	const term = { kind: 'choke' as const, coef: 0.2, text: 'Shares a narrow spot with OTHER', fix: 'separate these returns or widen the copper', at, grade: 'note' as const };
+	const sig = { ...base, net: 'SIG', chokes: [choke], terms: [...base.terms, term] };
+	const other = { ...base, net: 'OTHER', chokes: [choke], terms: [...base.terms, { ...term, text: 'Shares a narrow spot with SIG' }] };
+	const left = dropCheck([sig, other], 'OTHER');
+	assert.deepEqual(left.map((c) => c.net), ['SIG']);
+	assert.equal(left[0].chokes.length, 0);
+	assert.ok(!left[0].terms.some((t) => t.kind === 'choke'));
+	const third = { ...base, net: 'THIRD', chokes: [], terms: base.terms };
+	const both = { ...choke, nets: ['SIG', 'OTHER', 'THIRD'] };
+	const kept = dropCheck([
+		{ ...sig, chokes: [both] },
+		other,
+		{ ...third, chokes: [both], terms: [...base.terms, { ...term, text: 'Shares a narrow spot with SIG, OTHER' }] },
+	], 'OTHER');
+	assert.deepEqual(kept.map((c) => c.net), ['SIG', 'THIRD']);
+	assert.deepEqual(kept[0].chokes[0].nets, ['SIG', 'THIRD']);
+	assert.match(kept[0].terms.find((t) => t.kind === 'choke')!.text, /THIRD/);
+	assert.doesNotMatch(kept[0].terms.find((t) => t.kind === 'choke')!.text, /OTHER/);
 });
