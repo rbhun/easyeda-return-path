@@ -9,6 +9,7 @@ import {
   decodeComplex,
   decodeRings,
   dist,
+  distPointSeg,
   dropNarrow,
   intersect,
   isGroundNet,
@@ -17,6 +18,7 @@ import {
   pointInPaths,
   pouredScale,
   scalePaths,
+  signedArea,
   splitIslands,
   strokePath,
   union,
@@ -25,7 +27,9 @@ import {
   type CopperLayer,
   type Dielectric,
   type Keepout,
+  type BBox,
   type Pad,
+  type Path,
   type Paths,
   type Pt,
   type Stackup,
@@ -33,7 +37,7 @@ import {
   type Via,
 } from '@returnpath/core';
 import { round3, type CheckBoardInput, type CheckPad } from './checker.js';
-import type { NetSummary, StackupEntry } from './types.js';
+import type { NetSummary, ProbeCopperReply, ProbePour, StackupEntry } from './types.js';
 
 export const MIL = 0.0254;
 const PCB_DOCUMENT_TYPE = 3;
@@ -404,7 +408,101 @@ async function readPouredPrimitives(warnings: string[]): Promise<PouredLike[]> {
   return out;
 }
 
-async function readCopperByLayer(copperIds: Set<number>, warnings: string[]): Promise<Map<number, Map<string, Paths>>> {
+interface CapturedRing {
+  fillIndex: number;
+  ringIndex: number;
+  fill: boolean;
+  id?: string;
+  lineWidthMm?: number;
+  ring: Path;
+}
+
+interface CapturedFill {
+  id: string;
+  net: string;
+  layer: number;
+  mode?: number;
+  paths: Paths;
+}
+
+interface CapturedPour {
+  id: string;
+  name: string;
+  net: string;
+  layer: number;
+  scale: number | null;
+  outline: Paths;
+  raw: Paths;
+  scaled: Paths;
+  decoded: Paths;
+  rings: CapturedRing[];
+}
+
+interface CopperCapture {
+  pours: CapturedPour[];
+  fills: CapturedFill[];
+}
+
+function finiteBox(b: BBox): boolean {
+  return [b.minX, b.minY, b.maxX, b.maxY].every((n) => Number.isFinite(n));
+}
+
+function boxDist(b: BBox, p: Pt): number {
+  if (!finiteBox(b)) return Infinity;
+  const dx = p.x < b.minX ? b.minX - p.x : p.x > b.maxX ? p.x - b.maxX : 0;
+  const dy = p.y < b.minY ? b.minY - p.y : p.y > b.maxY ? p.y - b.maxY : 0;
+  return Math.hypot(dx, dy);
+}
+
+function fmtBox(b: BBox): string {
+  if (!finiteBox(b)) return 'empty';
+  return `x ${round3(b.minX)}..${round3(b.maxX)} y ${round3(b.minY)}..${round3(b.maxY)}`;
+}
+
+function centerShift(outline: BBox, scaled: BBox): { x: number; y: number } | null {
+  if (!finiteBox(outline) || !finiteBox(scaled)) return null;
+  return {
+    x: round3((scaled.minX + scaled.maxX) / 2 - (outline.minX + outline.maxX) / 2),
+    y: round3((scaled.minY + scaled.maxY) / 2 - (outline.minY + outline.maxY) / 2),
+  };
+}
+
+function bboxDelta(outline: BBox, scaled: BBox): { minX: number; minY: number; maxX: number; maxY: number } | null {
+  if (!finiteBox(outline) || !finiteBox(scaled)) return null;
+  return {
+    minX: round3(scaled.minX - outline.minX),
+    minY: round3(scaled.minY - outline.minY),
+    maxX: round3(scaled.maxX - outline.maxX),
+    maxY: round3(scaled.maxY - outline.maxY),
+  };
+}
+
+function scaleRing(ring: Path, k: number): Path {
+  return k === 1 ? ring : ring.map((p) => ({ x: p.x * k, y: p.y * k }));
+}
+
+/** Even-odd depth of the point in one pour's filled rings. Odd is copper. */
+function evenOddDepth(rings: CapturedRing[], at: Pt, k: number): number {
+  const byFill = new Map<number, number>();
+  for (const r of rings) {
+    if (!r.fill) continue;
+    if (!pointInPaths(at, [scaleRing(r.ring, k)])) continue;
+    byFill.set(r.fillIndex, (byFill.get(r.fillIndex) ?? 0) + 1);
+  }
+  let copper = 0;
+  let other = 0;
+  for (const d of byFill.values()) {
+    if (d % 2 === 1) copper = Math.max(copper, d);
+    else other = Math.max(other, d);
+  }
+  return copper || other;
+}
+
+async function readCopperByLayer(
+  copperIds: Set<number>,
+  warnings: string[],
+  capture?: CopperCapture,
+): Promise<Map<number, Map<string, Paths>>> {
   const byLayer = new Map<number, Map<string, Paths>>();
   const addCopper = (layer: number, net: string, paths: Paths) => {
     if (!paths.length || !net || !copperIds.has(layer)) return;
@@ -425,6 +523,15 @@ async function readCopperByLayer(copperIds: Set<number>, warnings: string[]): Pr
       const net = f.getState_Net();
       if (!copperIds.has(layer) || !net) continue;
       const shape = decodeComplex(f.getState_ComplexPolygon().getSource(), conv, MIL);
+      if (capture) {
+        capture.fills.push({
+          id: f.getState_PrimitiveId(),
+          net,
+          layer,
+          mode: f.getState_FillMode() as number | undefined,
+          paths: shape,
+        });
+      }
       if ((f.getState_FillMode() as number | undefined) === 2) {
         planePartitions.push({ net, layer, shape });
       } else {
@@ -439,8 +546,11 @@ async function readCopperByLayer(copperIds: Set<number>, warnings: string[]): Pr
   const planeBoxes = planePartitions.map((p) => bbox(p.shape));
 
   const pouredAll = await readPouredPrimitives(warnings);
+  const sourceByPour = capture ? new Map<string, CapturedRing[]>() : undefined;
   for (const poured of pouredAll) {
     const rings: Paths = [];
+    const source: CapturedRing[] = [];
+    let fillIndex = 0;
     for (const f of poured.getState_PourFills()) {
       const src = fillSource(f);
       if (!src) continue;
@@ -459,6 +569,24 @@ async function readCopperByLayer(copperIds: Set<number>, warnings: string[]): Pr
           rings.push(r);
         }
       }
+      if (sourceByPour) {
+        const width = Number(f.lineWidth ?? f.strokeWidth);
+        const id = (f as { id?: unknown }).id;
+        const raw = decodeRings(src, conv, MIL).filter(
+          (r) => r.length >= 3 && r.every((q) => Number.isFinite(q.x) && Number.isFinite(q.y)),
+        );
+        raw.forEach((ring, ringIndex) => {
+          source.push({
+            fillIndex,
+            ringIndex,
+            fill: Boolean(f.fill),
+            id: typeof id === 'string' ? id : undefined,
+            lineWidthMm: Number.isFinite(width) ? width * MIL : undefined,
+            ring,
+          });
+        });
+        fillIndex++;
+      }
     }
     if (!rings.length) continue;
 
@@ -467,6 +595,12 @@ async function readCopperByLayer(copperIds: Set<number>, warnings: string[]): Pr
       const existing = ringsByPour.get(pourId) ?? [];
       for (const r of rings) existing.push(r);
       ringsByPour.set(pourId, existing);
+      if (sourceByPour && source.length) {
+        const list = sourceByPour.get(pourId) ?? [];
+        const base = list.reduce((m, r) => Math.max(m, r.fillIndex + 1), 0);
+        for (const r of source) list.push({ ...r, fillIndex: r.fillIndex + base });
+        sourceByPour.set(pourId, list);
+      }
       continue;
     }
 
@@ -501,15 +635,40 @@ async function readCopperByLayer(copperIds: Set<number>, warnings: string[]): Pr
       if (!copperIds.has(layer) || !net) continue;
       const outline = decodeComplex(p.getState_ComplexPolygon().getSource(), conv, MIL);
       const rawRings = ringsByPour.get(id);
+      const name = p.getState_PourName() || id;
       let fill: Paths | undefined;
+      let merged: Paths = [];
+      let scaled: Paths = [];
+      let k: number | null = null;
       if (rawRings?.length) {
-        const merged = union(rawRings);
-        const k = pouredScale(outline, merged);
-        fill = scalePaths(merged, k);
-        if (!(Math.abs(area(fill)) > 0)) fill = undefined;
+        merged = union(rawRings);
+        k = pouredScale(outline, merged);
+        scaled = scalePaths(merged, k);
+        const ob = bbox(outline);
+        const sb = bbox(scaled);
+        const shift = centerShift(ob, sb);
+        const delta = bboxDelta(ob, sb);
+        warnings.push(
+          `Pour "${name}" (${id}) on layer ${layer}, net ${net}: pouredScale k=${k}; outline bbox ${fmtBox(ob)}; raw fill bbox ${fmtBox(bbox(merged))}; scaled fill bbox ${fmtBox(sb)}; center shift dx ${shift?.x ?? 'n/a'} mm, dy ${shift?.y ?? 'n/a'} mm; bbox delta min dx ${delta?.minX ?? 'n/a'} dy ${delta?.minY ?? 'n/a'}, max dx ${delta?.maxX ?? 'n/a'} dy ${delta?.maxY ?? 'n/a'}.`,
+        );
+        fill = Math.abs(area(scaled)) > 0 ? scaled : undefined;
+      }
+      if (capture) {
+        capture.pours.push({
+          id,
+          name,
+          net,
+          layer,
+          scale: k,
+          outline,
+          raw: merged,
+          scaled,
+          decoded: dropNarrow(fill ?? outline, MIN_COPPER_WIDTH_MM),
+          rings: sourceByPour?.get(id) ?? [],
+        });
       }
       if (!fill) {
-        warnings.push(`Pour "${p.getState_PourName() || id}" (${net}) on layer ${layer} has no computed fill; using outline.`);
+        warnings.push(`Pour "${name}" (${net}) on layer ${layer} has no computed fill; using outline.`);
         fill = outline;
       }
       addCopper(layer, net, dropNarrow(fill, MIN_COPPER_WIDTH_MM));
@@ -860,9 +1019,9 @@ export function clearBoardCache(): void {
 }
 
 /** Reads board geometry needed by checkNet, using a short-lived cache for rapid multi-net agent loops. */
-export async function readBoardForCheck(refresh = false): Promise<CachedBoardSnapshot> {
+export async function readBoardForCheck(refresh = false, capture?: CopperCapture): Promise<CachedBoardSnapshot> {
   const pcb = await requireFocusedPcb();
-  if (!refresh && boardCache && boardCache.pcbUuid === pcb.uuid && nowMs() - boardCache.fetchedAt < CACHE_TTL_MS) {
+  if (!capture && !refresh && boardCache && boardCache.pcbUuid === pcb.uuid && nowMs() - boardCache.fetchedAt < CACHE_TTL_MS) {
     return boardCache;
   }
 
@@ -941,7 +1100,7 @@ export async function readBoardForCheck(refresh = false): Promise<CachedBoardSna
     };
   });
 
-  const copperByLayer = await readCopperByLayer(copperIds, warnings);
+  const copperByLayer = await readCopperByLayer(copperIds, warnings, capture);
   const signalTracks = await addPlaneLayerCopper(copperByLayer, copperIds, stackup, tracks, vias, pads, warnings);
   tracks.length = 0;
   tracks.push(...signalTracks);
@@ -979,6 +1138,145 @@ export async function readBoardForCheck(refresh = false): Promise<CachedBoardSna
     warnings,
   };
   return boardCache;
+}
+
+function boxOf(b: BBox): ProbePour['outlineBBox'] {
+  if (!finiteBox(b)) return null;
+  return { minX: round3(b.minX), minY: round3(b.minY), maxX: round3(b.maxX), maxY: round3(b.maxY) };
+}
+
+function pourNote(p: CapturedPour, at: Pt, before: number, after: number, inScaled: boolean, inDecoded: boolean): string {
+  const shift = centerShift(bbox(p.outline), bbox(p.scaled));
+  const placed = `pouredScale k=${p.scale ?? 'none'}, center shift dx ${shift?.x ?? 'n/a'} mm, dy ${shift?.y ?? 'n/a'} mm`;
+  if (p.scale === null) {
+    return `${p.name}: getState_PourFills() returned no fill. The check uses the pour outline.`;
+  }
+  if (before % 2 === 1 && after % 2 === 0) {
+    return `${p.name}: getState_PourFills() has copper at this point before pouredScale (depth ${before}) and none after. ${placed}.`;
+  }
+  if (after % 2 === 1 && inDecoded) {
+    return `${p.name}: getState_PourFills() has copper at this point (depth ${after} after pouredScale), and the decoded copper keeps it. ${placed}.`;
+  }
+  if (after % 2 === 1 && inScaled && !inDecoded) {
+    return `${p.name}: the placed fill has copper at this point, and the narrow-copper filter removes it. ${placed}.`;
+  }
+  if (after % 2 === 0 && (inScaled || boxDist(bbox(p.scaled), at) === 0 || boxDist(bbox(p.outline), at) === 0)) {
+    return `${p.name}: getState_PourFills() has no copper at this point (even-odd depth ${after}). The stored fill is a hole here. ${placed}.`;
+  }
+  return `${p.name}: this pour's fill does not cover this point. ${placed}.`;
+}
+
+function summarizePour(p: CapturedPour, at: Pt, radius: number): ProbePour {
+  const before = evenOddDepth(p.rings, at, 1);
+  const after = p.scale === null ? 0 : evenOddDepth(p.rings, at, p.scale);
+  const inScaled = pointInPaths(at, p.scaled);
+  const inDecoded = pointInPaths(at, p.decoded);
+  const nearby = p.rings.filter((r) => pointInPaths(at, [r.ring]) || boxDist(bbox([r.ring]), at) <= radius || boxDist(bbox([scaleRing(r.ring, p.scale ?? 1)]), at) <= radius);
+  nearby.sort((a, b) => {
+    const da = pointInPaths(at, [scaleRing(a.ring, p.scale ?? 1)]) ? 0 : 1;
+    const db = pointInPaths(at, [scaleRing(b.ring, p.scale ?? 1)]) ? 0 : 1;
+    if (da !== db) return da - db;
+    return boxDist(bbox([scaleRing(a.ring, p.scale ?? 1)]), at) - boxDist(bbox([scaleRing(b.ring, p.scale ?? 1)]), at);
+  });
+  const limited = nearby.slice(0, 40);
+  const shift = centerShift(bbox(p.outline), bbox(p.scaled));
+  return {
+    id: p.id,
+    name: p.name,
+    net: p.net,
+    scale: p.scale,
+    depthBeforeScale: before,
+    depthAfterScale: after,
+    inScaled,
+    inDecoded,
+    outlineBBox: boxOf(bbox(p.outline)),
+    rawBBox: boxOf(bbox(p.raw)),
+    scaledBBox: boxOf(bbox(p.scaled)),
+    centerShiftMm: shift,
+    bboxDeltaMm: bboxDelta(bbox(p.outline), bbox(p.scaled)),
+    ...(nearby.length > limited.length ? { ringsTruncated: true } : {}),
+    rings: limited.map((r) => {
+      const scaled = scaleRing(r.ring, p.scale ?? 1);
+      return {
+        fillIndex: r.fillIndex,
+        ringIndex: r.ringIndex,
+        fill: r.fill,
+        ...(r.id ? { id: r.id } : {}),
+        ...(r.lineWidthMm !== undefined ? { lineWidthMm: round3(r.lineWidthMm) } : {}),
+        points: r.ring.length,
+        signedAreaMm2: round3(signedArea(r.ring)),
+        containsPointRaw: pointInPaths(at, [r.ring]),
+        containsPointScaled: pointInPaths(at, [scaled]),
+        rawBBox: boxOf(bbox([r.ring])),
+        scaledBBox: boxOf(bbox([scaled])),
+      };
+    }),
+    note: pourNote(p, at, before, after, inScaled, inDecoded),
+  };
+}
+
+/**
+ * Live copper at one point. Reads the editor's current pour fills and does not rebuild them.
+ * `nets` is the copper checkNet uses. The pour notes say whether getState_PourFills() itself
+ * has copper there, and what pouredScale did to the outline and the fill.
+ */
+export async function probeCopper(layer: number, x: number, y: number, radiusMm: number): Promise<ProbeCopperReply> {
+  const capture: CopperCapture = { pours: [], fills: [] };
+  const snap = await readBoardForCheck(true, capture);
+  const at: Pt = { x, y };
+  const nets: string[] = [];
+  for (const [net, paths] of snap.copperByLayer.get(layer) ?? []) {
+    if (pointInPaths(at, paths)) nets.push(net);
+  }
+  nets.sort();
+
+  const tracks = snap.tracks
+    .filter((t) => t.layer === layer)
+    .map((t) => ({ t, d: distPointSeg(at, t.a, t.b) }))
+    .filter((s) => s.d <= radiusMm + s.t.width / 2)
+    .sort((a, b) => a.d - b.d)
+    .slice(0, 24)
+    .map(({ t, d }) => ({
+      id: t.id,
+      net: t.net,
+      widthMm: round3(t.width),
+      distMm: round3(d),
+      a: { x: round3(t.a.x), y: round3(t.a.y) },
+      b: { x: round3(t.b.x), y: round3(t.b.y) },
+    }));
+
+  const pours = capture.pours
+    .filter((p) => p.layer === layer && (pointInPaths(at, p.outline) || pointInPaths(at, p.decoded) || pointInPaths(at, p.scaled) || boxDist(bbox(p.outline), at) <= radiusMm || p.rings.some((r) => boxDist(bbox([scaleRing(r.ring, p.scale ?? 1)]), at) <= radiusMm)))
+    .map((p) => summarizePour(p, at, radiusMm));
+
+  const fills = capture.fills
+    .filter((f) => f.layer === layer && (pointInPaths(at, f.paths) || boxDist(bbox(f.paths), at) <= radiusMm))
+    .slice(0, 20)
+    .map((f) => ({
+      id: f.id,
+      net: f.net,
+      mode: f.mode ?? null,
+      containsPoint: pointInPaths(at, f.paths),
+      bbox: boxOf(bbox(f.paths)),
+    }));
+
+  const head = nets.length
+    ? `Decoded copper at this point: ${nets.join(', ')}.`
+    : 'Decoded copper does not cover this point.';
+  const verdict = [head, ...pours.map((p) => p.note)].join(' ');
+
+  return {
+    unit: 'mm',
+    layer,
+    x: round3(x),
+    y: round3(y),
+    radiusMm: round3(radiusMm),
+    nets,
+    verdict,
+    tracks,
+    pours,
+    fills,
+  };
 }
 
 export function snapshotToCheckInput(snap: CachedBoardSnapshot): CheckBoardInput {

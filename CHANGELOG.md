@@ -2,6 +2,13 @@
 
 Every change raises the patch number (`0.1.x`) and adds an entry here, newest first. The major and minor numbers change only when the owner declares a milestone; that entry's heading then ends with `- Milestone: <name>`. One version covers the whole repository: `packages/extension/extension.json` and every workspace `package.json` carry it, and the `.eext` file name includes it. `npm run check:version` checks this, and CI checks on pull requests that only the patch number went up (unless a milestone is declared).
 
+## [0.1.90] - 2026-11-28
+
+From Balazs: on 0.1.88, `checkNet` still reports a multi-millimetre Inner2 void across a GND strip the canvas shows. The saved export is not the open board.
+
+- **`mcp.rcp.probeCopper` reads the live pour fill at a point.** `{ layer, x, y, radiusMm }` returns the nets whose decoded copper covers that point, the same copper `checkNet` uses, plus the raw rings and the rings after `pouredScale`. It does not rebuild copper and it does not edit the board. An even depth after the scale means `getState_PourFills()` has a hole there. Copper before the scale and none after means the scale moved the fill.
+- **Each pour logs `pouredScale`.** `checkNet` warnings include `k` (1 or 10), the outline bbox, the fill bbox before and after the scale, and how far the fill's centre sits from the outline's.
+
 ## [0.1.89] - 2026-11-28
 
 From Balazs: the panel listed every net checked so far, and he had run only one. Each saved result now has its own delete, and Clear removes them all together with the drawing.

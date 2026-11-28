@@ -132,6 +132,99 @@ export interface CheckNetReplyData {
   warnings?: string[];
 }
 
+export interface ProbeCopperRequest {
+  /** EasyEDA copper layer id. Inner2 on a 4-layer board is 16. */
+  layer: number;
+  /** Board coordinates in mm, the same frame as checkNet findings. */
+  x: number;
+  y: number;
+  /** Rings and tracks within this distance are included. Default 2. */
+  radiusMm?: number;
+}
+
+export interface ProbeBBox {
+  minX: number;
+  minY: number;
+  maxX: number;
+  maxY: number;
+}
+
+export interface ProbeRing {
+  fillIndex: number;
+  ringIndex: number;
+  /** True when the ring is a filled region. False rings are strokes. */
+  fill: boolean;
+  id?: string;
+  lineWidthMm?: number;
+  points: number;
+  signedAreaMm2: number;
+  /** The point is inside this ring before pouredScale. */
+  containsPointRaw: boolean;
+  /** The point is inside this ring after multiplying by pouredScale. */
+  containsPointScaled: boolean;
+  rawBBox: ProbeBBox | null;
+  scaledBBox: ProbeBBox | null;
+}
+
+export interface ProbePour {
+  id: string;
+  name: string;
+  net: string;
+  /** 1 or 10. Null when the pour has no computed fill. */
+  scale: number | null;
+  /** Even-odd depth of the point in the fill rings before pouredScale. Odd means copper. */
+  depthBeforeScale: number;
+  /** Even-odd depth after pouredScale. This is the stored fill, placed on the outline. */
+  depthAfterScale: number;
+  /** The placed fill has copper here, before the narrow-copper filter. */
+  inScaled: boolean;
+  /** This pour's copper as checkNet uses it. */
+  inDecoded: boolean;
+  outlineBBox: ProbeBBox | null;
+  rawBBox: ProbeBBox | null;
+  scaledBBox: ProbeBBox | null;
+  /** Scaled-fill centre minus outline centre. */
+  centerShiftMm: { x: number; y: number } | null;
+  /** Scaled bbox minus outline bbox. A translation moves all four the same way; an inset grows min and shrinks max. */
+  bboxDeltaMm: { minX: number; minY: number; maxX: number; maxY: number } | null;
+  ringsTruncated?: boolean;
+  rings: ProbeRing[];
+  note: string;
+}
+
+export interface ProbeTrack {
+  id: string;
+  net: string;
+  widthMm: number;
+  distMm: number;
+  a: PointMm;
+  b: PointMm;
+}
+
+export interface ProbeFill {
+  id: string;
+  net: string;
+  /** EasyEDA fill mode. 2 is an inner-plane partition. */
+  mode: number | null;
+  containsPoint: boolean;
+  bbox: ProbeBBox | null;
+}
+
+export interface ProbeCopperReply {
+  unit: 'mm';
+  layer: number;
+  x: number;
+  y: number;
+  radiusMm: number;
+  /** Nets whose copper, as checkNet sees it, covers the point. */
+  nets: string[];
+  verdict: string;
+  tracks: ProbeTrack[];
+  pours: ProbePour[];
+  /** Solid fills and plane partitions on this layer near the point. */
+  fills: ProbeFill[];
+}
+
 export interface ShowFindingInput {
   x?: number;
   y?: number;

@@ -4,6 +4,7 @@ import { checkNetGeometry, summarizeFindings } from './checker.js';
 import { getEffectiveCheckRules, getRcpConfig, setRcpConfig } from './config.js';
 import {
   clearBoardCache,
+  probeCopper,
   readBoardForCheck,
   readNetSummaries,
   readStackup,
@@ -24,6 +25,8 @@ import {
   type CancelAnalysisReplyData,
   type CheckNetReplyData,
   type CheckNetRequest,
+  type ProbeCopperReply,
+  type ProbeCopperRequest,
   type ClearMarkersReplyData,
   type InfoReplyData,
   type ListAnalysisJobsReplyData,
@@ -44,6 +47,7 @@ export const RCP_TOPICS = [
   'mcp.rcp.info',
   'mcp.rcp.listNets',
   'mcp.rcp.checkNet',
+  'mcp.rcp.probeCopper',
   'mcp.rcp.showFindings',
   'mcp.rcp.clearMarkers',
   'mcp.rcp.getConfig',
@@ -221,6 +225,24 @@ async function handleCheckNet(message: unknown): Promise<CheckNetReplyData> {
   ) as unknown as CheckNetReplyData;
 }
 
+async function handleProbeCopper(message: unknown): Promise<ProbeCopperReply> {
+  const req = (message && typeof message === 'object' ? message : {}) as Partial<ProbeCopperRequest>;
+  if (typeof req.layer !== 'number' || !Number.isInteger(req.layer)) {
+    throw new Error('Request must include an integer "layer" (EasyEDA layer id, for example 16).');
+  }
+  if (typeof req.x !== 'number' || !Number.isFinite(req.x) || typeof req.y !== 'number' || !Number.isFinite(req.y)) {
+    throw new Error('Request must include finite "x" and "y" in mm.');
+  }
+  let radiusMm = 2;
+  if (req.radiusMm !== undefined) {
+    if (typeof req.radiusMm !== 'number' || !Number.isFinite(req.radiusMm) || req.radiusMm < 0) {
+      throw new Error('Invalid "radiusMm": expected a non-negative finite number in mm.');
+    }
+    radiusMm = req.radiusMm;
+  }
+  return probeCopper(req.layer, req.x, req.y, radiusMm);
+}
+
 async function handleShowFindings(message: unknown): Promise<ShowFindingsReplyData> {
   const req = (message && typeof message === 'object' ? message : null) as ShowFindingsRequest | null;
   if (!req) {
@@ -304,6 +326,7 @@ export function registerRcpServices(host?: RcpHost): void {
   serve('mcp.rcp.info', handleInfo);
   serve('mcp.rcp.listNets', handleListNets);
   serve('mcp.rcp.checkNet', handleCheckNet);
+  serve('mcp.rcp.probeCopper', handleProbeCopper);
   serve('mcp.rcp.showFindings', handleShowFindings);
   serve('mcp.rcp.clearMarkers', handleClearMarkers);
   serve('mcp.rcp.getConfig', handleGetConfig);

@@ -333,6 +333,7 @@ test('the Return Path extension itself serves mcp.rcp.* on the public bus and li
 		'mcp.rcp.info',
 		'mcp.rcp.listNets',
 		'mcp.rcp.checkNet',
+		'mcp.rcp.probeCopper',
 		'mcp.rcp.showFindings',
 		'mcp.rcp.clearMarkers',
 		'mcp.rcp.getConfig',

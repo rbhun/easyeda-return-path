@@ -67,7 +67,7 @@ EasyEDA Pro caches extension code aggressively: re-importing an unchanged versio
 2. In **Advanced -> Extension Manager -> Installed**, remove the old **Return Path** entry. If you installed the short-lived `MCP Return Path` / `Return-Current-Path Checker (MCP)` extension from 0.1.81, remove that too: it is retired, and its topics would clash with the ones Return Path now registers.
 3. Fully quit EasyEDA Pro (**Cmd+Q**) and reopen it.
 4. Import the `.eext` (**Extension Manager -> Import**), then fully quit and reopen once more so the startup activation runs on the new bundle.
-5. Open any PCB and choose **Return Path -> About...**. It shows the version and all 10 `mcp.rcp.*` topics.
+5. Open any PCB and choose **Return Path -> About...**. It shows the version and all 11 `mcp.rcp.*` topics.
 
 ### Calling from Claude Desktop via `easyeda-mcp-pro`
 
@@ -149,7 +149,7 @@ Fast geometry checks and markers still work directly too:
 
 ### Hard guarantees
 
-- **Public bus namespace:** all 10 services register under `mcp.rcp.*` via `eda.sys_MessageBus.rpcServicePublic` when the Return Path extension starts (`activationEvents: { "onStartupFinished": true }`), reusing the same analysis engine and `returnpath.run` executor as the UI.
+- **Public bus namespace:** all 11 services register under `mcp.rcp.*` via `eda.sys_MessageBus.rpcServicePublic` when the Return Path extension starts (`activationEvents: { "onStartupFinished": true }`), reusing the same analysis engine and `returnpath.run` executor as the UI.
 - **Envelope:** every topic returns `{ "ok": true, "data": ... }` on success or `{ "ok": false, "error": "..." }` on failure (errors are returned as data, never thrown across the bus).
 - **Plain JSON & ≤ 256 KiB:** replies are strictly plain JSON (no functions, class instances, or non-finite numbers) and are bounded below 240 KiB (safely under the bridge's 256 KiB transport limit).
 - **No PCB mutations & idempotent handlers:** none of the topics edit PCB copper, nets, or undo history. `setConfig` writes only to the extension's own storage (`sys_Storage`); overlays use temporary indicator markers only. Pass `requestId` on `startAnalysis` so retrying after a bridge timeout returns the existing job handle/result instead of starting a duplicate run. `setConfig`, `getConfig`, `getAnalysis`, `cancelAnalysis`, `showFindings`, and `clearMarkers` are all idempotent.
@@ -162,6 +162,7 @@ Fast geometry checks and markers still work directly too:
 | `mcp.rcp.info` | `null` or `{}` | `{ service, version, pcbUuid, copperLayers, stackup, unit, defaultRules, topics }` |
 | `mcp.rcp.listNets` | `{ offset?, limit?, includePower? }` | `{ unit, total, totalAll, offset, limit, includePower, hasMore, nets, truncated? }` |
 | `mcp.rcp.checkNet` | `{ net, rules?, refresh? }` | `{ net, unit, skipped?, reason?, segmentsChecked, viasChecked, referenceNetsUsed, rulesApplied, summary, findings, truncated?, warnings? }` |
+| `mcp.rcp.probeCopper` | `{ layer, x, y, radiusMm? }` | `{ unit, layer, x, y, radiusMm, nets, verdict, tracks, pours, fills }` |
 | `mcp.rcp.showFindings` | `{ findings, color?, lineWidth?, zoom?, clearExisting? }` | `{ shown, unit }` |
 | `mcp.rcp.clearMarkers` | `null` or `{}` | `{ cleared, unit }` |
 | `mcp.rcp.getConfig` | `null` or `{}` | `{ unit, project, boardInfo, rules, hf, dc, overlayStyle, lastRun, activeJob, truncated? }` |
@@ -179,7 +180,7 @@ Returns extension metadata, active PCB UUID, copper layer count, physical stacku
   "ok": true,
   "data": {
     "service": "easyeda-return-path",
-    "version": "0.1.88",
+    "version": "0.1.90",
     "pcbUuid": "pcb-uuid",
     "copperLayers": 4,
     "stackup": [
@@ -203,6 +204,7 @@ Returns extension metadata, active PCB UUID, copper layer count, physical stacku
       "mcp.rcp.info",
       "mcp.rcp.listNets",
       "mcp.rcp.checkNet",
+      "mcp.rcp.probeCopper",
       "mcp.rcp.showFindings",
       "mcp.rcp.clearMarkers",
       "mcp.rcp.getConfig",
@@ -294,6 +296,14 @@ type Finding = {
 | `planeEdgeClearanceFactor` | `3` | Multiplier `N` applied to the adjacent dielectric height `h` for `near_plane_edge` (`N × h`). Set `0` to disable edge-clearance warnings. |
 | `minSegmentLengthMm` | `0.25` | Minimum affected trace length (mm) for `no_reference_plane`, `plane_void`, and `near_plane_edge` findings. (`plane_split_crossing`, `reference_net_change`, and `layer_change_no_return` are always reported regardless of gap width.) |
 | `skipNets` | `[]` | Net names (case-insensitive) to skip; returns `{ skipped: true, findings: [] }`. |
+
+#### `mcp.rcp.probeCopper`
+
+Reads the focused board's current copper at one point. It does not rebuild a pour and it does not edit the PCB. `nets` is the copper `checkNet` uses. Each pour also reports `pouredScale` (`k` is 1 or 10), the outline bbox, the fill bbox before and after that scale, and the centre shift. `depthAfterScale` is the even-odd depth of the point in `getState_PourFills()` once the fill is placed on the outline: odd is copper, even is a hole. A hole there means the stored fill has no strip at that point. Copper before the scale and none after means the scale moved it.
+
+**Request:** `{ "layer": 16, "x": 56.5, "y": -46.6, "radiusMm": 2 }`. `layer` is the EasyEDA layer id. `x` and `y` are millimetres in the same frame as `checkNet`. `radiusMm` defaults to 2 and selects nearby rings and tracks.
+
+`checkNet` warnings also include one line per pour: `pouredScale k`, the three bboxes, and the centre shift.
 
 #### `mcp.rcp.showFindings`
 
