@@ -2,6 +2,14 @@
 
 Every change raises the patch number (`0.1.x`) and adds an entry here, newest first. The major and minor numbers change only when the owner declares a milestone; that entry's heading then ends with `- Milestone: <name>`. One version covers the whole repository: `packages/extension/extension.json` and every workspace `package.json` carry it, and the `.eext` file name includes it. `npm run check:version` checks this, and CI checks on pull requests that only the patch number went up (unless a milestone is declared).
 
+## [0.1.96] - 2026-11-28
+
+From Balazs: on a real EasyEDA export (R-Com dongle, editor 2.2.C) the seventh `LAYER_PHYS` field is 1 on every record, so it is not a `zIndex`. The 0.1.95 `zIndex` branch never ran, and the stack only came out right through the ID-order fallback.
+
+- **Stackup order follows `LAYER_PHYS` record order.** File stackups are ordered by the sequence of `LAYER_PHYS` records (top to bottom in real files, for example `3,7,5,1,361,15,362,16,363,2,6,8,4` on the dongle). Numeric layer ID order is kept only as the last fallback. The synthetic `zIndex` test is replaced with that real sequence.
+- **Copper `LAYER_PHYS` thickness is read as mil.** `1.378` is 1 oz and `0.598` is ½ oz. The live `pcb_Layer.getStackup()` also reports `unit: "mil"`. The earlier oz guess is removed.
+- **Stackup source for the live extension is unchanged.** `getStackup()` is still preferred when it returns copper order and dielectrics, and document `LAYER_PHYS` is used when it is short.
+
 ## [0.1.95] - 2026-11-28
 
 From Balazs: on the 4-layer dongle, inner layers were parsed in file order instead of stackup order, putting every reference-plane finding against the wrong plane, and dielectrics in `LAYER_PHYS` (IDs 361–363) were ignored because there were no active `SUBSTRATE` `LAYER` records.
