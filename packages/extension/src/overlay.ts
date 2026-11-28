@@ -189,7 +189,7 @@ export async function markerKit() {
 
 export interface HfDrawn {
 	markers: number;
-	/** "Inner1: green" for each signal layer whose return is drawn. */
+	/** "Inner1: blue" for each signal layer whose return is drawn. */
 	returnLayers: string[];
 	forwardLayers: string[];
 }

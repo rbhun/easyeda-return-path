@@ -2,6 +2,13 @@
 
 Every change raises the patch number (`0.1.x`) and adds an entry here, newest first. The major and minor numbers change only when the owner declares a milestone; that entry's heading then ends with `- Milestone: <name>`. One version covers the whole repository: `packages/extension/extension.json` and every workspace `package.json` carry it, and the `.eext` file name includes it. `npm run check:version` checks this, and CI checks on pull requests that only the patch number went up (unless a milestone is declared).
 
+## [0.1.94] - 2026-11-28
+
+From Balazs: on a 4-layer DIN board the Bottom hop returned on Inner1 even though Inner2 is the adjacent plane; any GND is valid, but the closer plane should cost less. Inner return was hard to tell from forward green.
+
+- **Bottom hops prefer the nearest covering GND plane.** Cover snaps to the closest plane in z (Bottom → Inner2 over Inner1). Via-to-via hops still snap when only the antipads break a strict copper check; a single via end does not open cover. After a cover snap the next search starts on that plane, not the previous layer.
+- **Inner return defaults to blue.** Stored styles that still had returnInner equal to forwardOther (green) migrate to the blue default so inner return stays distinct on the canvas.
+
 ## [0.1.93] - 2026-11-28
 
 From Balazs: every rerun, with the Run folder already set, said `sys_FileSystem.saveFileToFileSystem did not answer within 2 s` and that file writes were off for the session. The `.log` and `.results.json` were missing. `returnpath-log.txt` sometimes appeared only after the message.

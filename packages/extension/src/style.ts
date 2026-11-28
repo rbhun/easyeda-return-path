@@ -115,6 +115,9 @@ export function currentStyle(): Record<Role, RoleStyle> {
 		if (typeof s.visible === 'boolean')
 			out[role].visible = s.visible;
 	}
+	// Older builds stored returnInner as green; that now marks forward current on other layers.
+	if (out.returnInner.colour === out.forwardOther.colour)
+		out.returnInner.colour = DEFAULT_STYLE.returnInner.colour;
 	return out;
 }
 
