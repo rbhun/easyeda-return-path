@@ -56,6 +56,15 @@
 				color: var(--muted);
 			}
 			.status b { color: var(--text); font-weight: 600; }
+			.bus-warn {
+				margin-top: 6px;
+				padding: 6px 8px;
+				border: 1px solid #ffd166;
+				border-radius: 6px;
+				background: rgba(255, 209, 102, 0.12);
+				color: #ffd166;
+				font-size: 11.5px;
+			}
 			#result {
 				margin: 0;
 				padding: 8px;
@@ -146,6 +155,7 @@
 			<span id="state">Connecting to the extension…</span>
 			<span id="version" class="muted"></span>
 		</div>
+		<div id="busWarn" class="bus-warn" role="alert" hidden></div>
 
 		<h2>Result</h2>
 		<div id="score"></div>
@@ -228,6 +238,14 @@
 					// After this state is drawn, so a reply delivered at once is not drawn over.
 					if (stale(s)) setTimeout(function () { send({ cmd: 'adopt', snapshot: newest }); }, 0);
 					$('version').textContent = 'v' + s.version;
+					var bw = $('busWarn');
+					if (s.busWarning) {
+						bw.textContent = s.busWarning;
+						bw.hidden = false;
+					} else {
+						bw.textContent = '';
+						bw.hidden = true;
+					}
 					$('state').innerHTML = s.busy ? 'Running: <b></b>' : 'Overlay: <b></b>';
 					$('state').querySelector('b').textContent = s.busy || (s.leftover ? 'left by v' + s.leftover : { none: 'none', shown: 'shown', hidden: 'hidden' }[s.overlay]);
 					['hf', 'dc', 'rerun', 'toggle', 'clear'].forEach(function (id) { $(id).disabled = !!s.busy; });

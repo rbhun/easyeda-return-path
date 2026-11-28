@@ -142,5 +142,6 @@
 	"Flagged return loop (9h² or more)": "Flagged return loop (9h² or more)",
 	"Solver error (outside ±h, not an excursion)": "Solver error (outside ±h, not an excursion)",
 	"Minor cuts, vias, closure and choke points": "Minor cuts, vias, closure and choke points",
-	"Check marks: yellow hatch is a noted loop, red a flagged loop, magenta a stretch left outside ±h. White ticks and circles are minor cuts, return vias, the driver closure and choke points.": "Check marks: yellow hatch is a noted loop, red a flagged loop, magenta a stretch left outside ±h. White ticks and circles are minor cuts, return vias, the driver closure and choke points."
+	"Check marks: yellow hatch is a noted loop, red a flagged loop, magenta a stretch left outside ±h. White ticks and circles are minor cuts, return vias, the driver closure and choke points.": "Check marks: yellow hatch is a noted loop, red a flagged loop, magenta a stretch left outside ±h. White ticks and circles are minor cuts, return vias, the driver closure and choke points.",
+	"(Assumed from the net name; set the real speed in BoardInfo or HF check.)": "(Assumed from the net name; set the real speed in BoardInfo or HF check.)"
 }

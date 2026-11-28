@@ -30,6 +30,8 @@ test('signal: speeds parse from what people type', () => {
   assert.equal(parseHz('3,072M'), 3.072e6);
   assert.equal(parseHz('115200'), 115200);
   assert.equal(parseHz('115200 baud'), 115200);
+  assert.equal(parseHz('7.5 MBd'), 7.5e6);
+  assert.equal(parseHz('125 MBd'), 125e6);
   assert.equal(parseHz('fast'), undefined);
   assert.equal(formatHz(3.072e6), '3.072 MHz');
   assert.equal(formatHz(32768), '32.77 kHz');
@@ -42,11 +44,23 @@ test('signal: the speed sets the edge time, and the edge time whether the trace 
   assert.ok(riseAt(GENERIC, 200e6) <= 1, 'edges cannot be slower than a fifth of the period');
   const slow = summariseSignal('SCL', i2c, 400e3, 150);
   assert.ok(!slow.transmissionLine);
+  assert.ok(!slow.assumed);
   assert.ok(slow.criticalMm > 8000);
   assert.match(slow.message, /SCL: I²C clock at 400 kHz\. Edges ≈ 300 ns \(open-drain.*\), so the signal has content up to ≈ 1\.2 MHz\. At 150 mm the trace is shorter than the 8\.5 m/);
   const usb = summariseSignal('USB_D+', classifySignal('USB_D+')!, 480e6, 40);
   assert.ok(usb.transmissionLine, '0.5 ns edges: anything over 14 mm is a transmission line');
   assert.match(usb.message, /acts as a transmission line/);
+
+  // Name-based assumed speed is explicitly marked, while explicit 10BASE-T1L (7.5 MBd) is not.
+  const eth = classifySignal('TXP')!;
+  assert.ok(eth.speeds.some((s) => s.hz === 7.5e6 && /10BASE-T1L/.test(s.label)));
+  const assumedEth = summariseSignal('TXP', eth, 125e6, 20, { assumed: true });
+  assert.equal(assumedEth.assumed, true);
+  assert.match(assumedEth.message, /TXP: Ethernet pair at 125 MHz \(assumed from net name\)\./);
+  const t1l = summariseSignal('TXP', eth, 7.5e6, 20, { assumed: false });
+  assert.equal(t1l.assumed, false);
+  assert.equal(riseAt(eth, 7.5e6), 12);
+  assert.doesNotMatch(t1l.message, /assumed from net name/);
 });
 
 test('signal: negative rails are supply nets, not signals', () => {

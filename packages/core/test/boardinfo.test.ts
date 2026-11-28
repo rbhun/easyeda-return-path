@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { formatBoardInfoCsv, infoRails, mergeBoardInfo, netInfo, parseAmps, parseBoardInfoCsv, parseVolts, railInfo, signalKindForProtocol, splitCsv, withNet, withRail } from '../src/index.js';
+import { formatBoardInfoCsv, infoRails, mergeBoardInfo, netInfo, parseAmps, parseBoardInfoCsv, parseReferenceNets, parseVolts, railInfo, signalKindForProtocol, splitCsv, withNet, withRail } from '../src/index.js';
 
 const sample = readFileSync(new URL('../../extension/examples/board-info-sample.csv', import.meta.url), 'utf8');
 
@@ -103,4 +103,12 @@ test('board info: a net or rail row matches the board net in any letter case', (
   assert.equal(merged.loads.filter(l => l.load?.part === 'U1').length, 1);
   const rail = withRail(info, '3V3', { source: 'U2', loads: [{ part: 'U4' }] });
   assert.deepEqual(rail.loads.map(l => [l.net, l.load?.part]), [['3V3', 'U4']], 'the wizard\'s rail replaces the rows of 3v3');
+});
+
+test('board info: parseReferenceNets extracts ground/reference nets from free-text cells', () => {
+  assert.deepEqual(parseReferenceNets('GND on In1', ['GND', '48V_PGND']), ['GND']);
+  assert.deepEqual(parseReferenceNets('48V_PGND', ['GND', '48V_PGND']), ['48V_PGND']);
+  assert.deepEqual(parseReferenceNets('gnd, agnd', ['GND', 'AGND']), ['GND', 'AGND']);
+  assert.deepEqual(parseReferenceNets('48V_PGND on Inner2'), ['48V_PGND']);
+  assert.deepEqual(parseReferenceNets(''), []);
 });

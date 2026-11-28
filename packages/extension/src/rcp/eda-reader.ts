@@ -8,15 +8,19 @@ import {
   circle,
   decodeComplex,
   decodeRings,
+  difference,
   dist,
   distPointSeg,
   dropNarrow,
+  formatCaseHygieneWarning,
+  inflate,
   intersect,
   isGroundNet,
   looksLikePowerNet,
   netKey,
   pointInPaths,
   pouredScale,
+  sameNet,
   scalePaths,
   signedArea,
   splitIslands,
@@ -36,11 +40,21 @@ import {
   type Track,
   type Via,
 } from '@returnpath/core';
-import { round3, type CheckBoardInput, type CheckPad } from './checker.js';
+import { outlineFromSource } from '../eda-board.js';
+import { log } from '../runner.js';
+import {
+  POUR_OFFSET_THRESHOLD_MM,
+  round3,
+  type CheckBoardInput,
+  type CheckComponent,
+  type CheckPad,
+  type MisplacedPourInfo,
+} from './checker.js';
 import type { NetSummary, ProbeCopperReply, ProbePour, StackupEntry } from './types.js';
 
 export const MIL = 0.0254;
 const PCB_DOCUMENT_TYPE = 3;
+const LAYER_OUTLINE = 11;
 const LAYER_MULTI = 12;
 const LAYER_TOP = 1;
 const LAYER_BOTTOM = 2;
@@ -52,6 +66,7 @@ const MIN_COPPER_WIDTH_MM = 0.1;
 const CACHE_TTL_MS = 5_000;
 const POURED_FETCH_BUDGET_MS = 8_000;
 const POURED_SINGLE_TIMEOUT_MS = 2_500;
+const COMPONENT_PINS_BUDGET_MS = 5_000;
 
 const conv = (x: number, y: number): Pt => ({ x: x * MIL, y: y * MIL });
 
@@ -487,15 +502,133 @@ interface CapturedPour {
   layer: number;
   scale: number | null;
   outline: Paths;
+  effectiveOutline: Paths;
   raw: Paths;
   scaled: Paths;
   decoded: Paths;
+  protrusionMm: number | null;
+  shortedObstacles: number;
+  misplaced: boolean;
+  misplacedReason?: string;
   rings: CapturedRing[];
 }
 
 interface CopperCapture {
   pours: CapturedPour[];
   fills: CapturedFill[];
+}
+
+export interface PourAlignmentAssessment {
+  effectiveOutline: Paths;
+  protrusionMm: number;
+  outsideFraction: number;
+  centerShiftMm: { x: number; y: number } | null;
+  rawCenterShiftMm: { x: number; y: number } | null;
+  shortedObstacles: number;
+  totalOtherObstacles: number;
+  misplaced: boolean;
+  reason?: string;
+}
+
+/**
+ * Verifies whether a scaled computed pour fill actually aligns with its effective outline
+ * (`outline ∩ boardOutline`) and board antipads (other-net vias/pads), instead of assuming
+ * a raw outline-vs-fill bbox difference is a misplacement (pours drawn larger than the board
+ * outline legitimately clip to the board edge with zero protrusion and zero shorted antipads).
+ */
+export function assessPourFillAlignment(
+  outline: Paths,
+  boardOutline: Paths,
+  scaled: Paths,
+  layer: number,
+  net: string,
+  vias: Via[],
+  pads: CheckPad[],
+): PourAlignmentAssessment {
+  let effectiveOutline = outline;
+  if (boardOutline.length && outline.length) {
+    const clipped = intersect(outline, boardOutline);
+    if (Math.abs(area(clipped)) > 1e-4) effectiveOutline = clipped;
+  }
+
+  const effBox = bbox(effectiveOutline);
+  const sb = bbox(scaled);
+  const rawCenterShiftMm = centerShift(bbox(outline), sb);
+  const centerShiftMm = centerShift(effBox, sb);
+
+  const fillArea = Math.abs(area(scaled));
+  const overlapArea = Math.abs(area(intersect(scaled, effectiveOutline)));
+  const protrusionMm =
+    finiteBox(effBox) && finiteBox(sb)
+      ? round3(
+          Math.max(
+            0,
+            effBox.minX - sb.minX,
+            sb.maxX - effBox.maxX,
+            effBox.minY - sb.minY,
+            sb.maxY - effBox.maxY,
+          ),
+        )
+      : 0;
+
+  let outsideArea = 0;
+  let outsideFraction = 0;
+  if (fillArea > 1e-4 && effectiveOutline.length) {
+    const padded = inflate(effectiveOutline, 0.25);
+    const outside = difference(scaled, padded);
+    outsideArea = Math.abs(area(outside));
+    outsideFraction = outsideArea / fillArea;
+  }
+
+  let shortedObstacles = 0;
+  let totalOtherObstacles = 0;
+  if (effectiveOutline.length && scaled.length) {
+    for (const v of vias) {
+      if (!v.net || sameNet(v.net, net)) continue;
+      if (!pointInPaths(v.at, effectiveOutline)) continue;
+      totalOtherObstacles += 1;
+      if (pointInPaths(v.at, scaled)) shortedObstacles += 1;
+    }
+    for (const p of pads) {
+      if (!p.net || sameNet(p.net, net)) continue;
+      if (p.layer !== layer && p.layer !== MULTI_LAYER) continue;
+      if (!pointInPaths(p.at, effectiveOutline)) continue;
+      totalOtherObstacles += 1;
+      if (pointInPaths(p.at, scaled)) shortedObstacles += 1;
+    }
+  }
+
+  const shiftDistMm = centerShiftMm ? Math.hypot(centerShiftMm.x, centerShiftMm.y) : 0;
+  let misplaced = false;
+  let reason: string | undefined;
+  if (fillArea > 0 && overlapArea <= 1e-4) {
+    misplaced = true;
+    reason = 'computed fill has zero overlap with its pour outline';
+  } else if (protrusionMm > POUR_OFFSET_THRESHOLD_MM && (outsideArea > 0.5 || outsideFraction > 0.02)) {
+    misplaced = true;
+    reason = `computed fill protrudes ${protrusionMm} mm outside its pour/board outline (threshold ${POUR_OFFSET_THRESHOLD_MM} mm)`;
+  } else if (outsideFraction > 0.05) {
+    misplaced = true;
+    reason = `${Math.round(outsideFraction * 100)}% of computed fill area lies outside its pour/board outline`;
+  } else if (
+    shortedObstacles >= 2 ||
+    (shortedObstacles >= 1 && (protrusionMm > 0.1 || shiftDistMm > POUR_OFFSET_THRESHOLD_MM))
+  ) {
+    misplaced = true;
+    reason = `computed fill covers ${shortedObstacles}/${totalOtherObstacles} other-net via/pad centers inside outline (antipads misaligned)`;
+  }
+
+  return {
+    effectiveOutline,
+    protrusionMm,
+    outsideFraction,
+    centerShiftMm,
+    rawCenterShiftMm,
+    shortedObstacles,
+    totalOtherObstacles,
+    misplaced,
+    reason,
+  };
 }
 
 function finiteBox(b: BBox): boolean {
@@ -553,9 +686,55 @@ function evenOddDepth(rings: CapturedRing[], at: Pt, k: number): number {
   return copper || other;
 }
 
+async function readBoardOutline(rawLines: IPCB_PrimitiveLine[] | undefined): Promise<Paths> {
+  if (typeof eda.pcb_PrimitivePolyline?.getAll === 'function') {
+    try {
+      const polys = (await eda.pcb_PrimitivePolyline.getAll(undefined, LAYER_OUTLINE as never)) ?? [];
+      const rings: Paths = [];
+      for (const pl of polys) {
+        if ((pl.getState_Layer() as number) !== LAYER_OUTLINE) continue;
+        for (const r of decodeRings(pl.getState_Polygon().getSource(), conv, MIL)) {
+          if (r.length >= 3) rings.push(r);
+        }
+      }
+      if (rings.length) return union(rings);
+    } catch {
+      // Fall through to line segments / document source.
+    }
+  }
+
+  const outlinePts: Pt[] = [];
+  for (const l of rawLines ?? []) {
+    if ((l.getState_Layer() as number) !== LAYER_OUTLINE) continue;
+    outlinePts.push(conv(l.getState_StartX(), l.getState_StartY()), conv(l.getState_EndX(), l.getState_EndY()));
+  }
+  if (outlinePts.length >= 4) {
+    const b = bbox([outlinePts]);
+    if (finiteBox(b) && b.maxX > b.minX && b.maxY > b.minY) {
+      return [[
+        { x: b.minX, y: b.minY },
+        { x: b.maxX, y: b.minY },
+        { x: b.maxX, y: b.maxY },
+        { x: b.minX, y: b.maxY },
+      ]];
+    }
+  }
+
+  const text = await documentText();
+  if (text) {
+    const rings = outlineFromSource(text);
+    if (rings.length) return union(rings);
+  }
+  return [];
+}
+
 async function readCopperByLayer(
   copperIds: Set<number>,
+  boardOutline: Paths,
+  vias: Via[],
+  pads: CheckPad[],
   warnings: string[],
+  misplacedPours: MisplacedPourInfo[],
   capture?: CopperCapture,
 ): Promise<Map<number, Map<string, Paths>>> {
   const byLayer = new Map<number, Map<string, Paths>>();
@@ -695,17 +874,36 @@ async function readCopperByLayer(
       let merged: Paths = [];
       let scaled: Paths = [];
       let k: number | null = null;
+      let alignment: PourAlignmentAssessment | undefined;
       if (rawRings?.length) {
         merged = union(rawRings);
         k = pouredScale(outline, merged);
         scaled = scalePaths(merged, k);
+        alignment = assessPourFillAlignment(outline, boardOutline, scaled, layer, net, vias, pads);
         const ob = bbox(outline);
         const sb = bbox(scaled);
-        const shift = centerShift(ob, sb);
+        const shift = alignment.centerShiftMm;
         const delta = bboxDelta(ob, sb);
-        warnings.push(
-          `Pour "${name}" (${id}) on layer ${layer}, net ${net}: pouredScale k=${k}; outline bbox ${fmtBox(ob)}; raw fill bbox ${fmtBox(bbox(merged))}; scaled fill bbox ${fmtBox(sb)}; center shift dx ${shift?.x ?? 'n/a'} mm, dy ${shift?.y ?? 'n/a'} mm; bbox delta min dx ${delta?.minX ?? 'n/a'} dy ${delta?.minY ?? 'n/a'}, max dx ${delta?.maxX ?? 'n/a'} dy ${delta?.maxY ?? 'n/a'}.`,
-        );
+        const diag =
+          `Pour "${name}" (${id}) on layer ${layer}, net ${net}: pouredScale k=${k}; outline bbox ${fmtBox(ob)}; raw fill bbox ${fmtBox(bbox(merged))}; scaled fill bbox ${fmtBox(sb)}; protrusion ${alignment.protrusionMm} mm; shorted obstacles ${alignment.shortedObstacles}/${alignment.totalOtherObstacles}; center shift dx ${shift?.x ?? 'n/a'} mm, dy ${shift?.y ?? 'n/a'} mm; bbox delta min dx ${delta?.minX ?? 'n/a'} dy ${delta?.minY ?? 'n/a'}, max dx ${delta?.maxX ?? 'n/a'} dy ${delta?.maxY ?? 'n/a'}.`;
+        if (alignment.misplaced) {
+          const msg = `Misplaced pour fill — ${alignment.reason}: ${diag}`;
+          warnings.push(msg);
+          log(`checkNet: ${msg}`, 'warn');
+          misplacedPours.push({
+            id,
+            name,
+            net,
+            layer,
+            scale: k,
+            protrusionMm: alignment.protrusionMm,
+            centerShiftMm: alignment.centerShiftMm,
+            shortedObstacles: alignment.shortedObstacles,
+            reason: alignment.reason ?? 'pour fill misaligned',
+          });
+        } else {
+          log(`checkNet: ${diag}`);
+        }
         fill = Math.abs(area(scaled)) > 0 ? scaled : undefined;
       }
       if (capture) {
@@ -716,9 +914,14 @@ async function readCopperByLayer(
           layer,
           scale: k,
           outline,
+          effectiveOutline: alignment?.effectiveOutline ?? outline,
           raw: merged,
           scaled,
           decoded: dropNarrow(fill ?? outline, MIN_COPPER_WIDTH_MM),
+          protrusionMm: alignment ? alignment.protrusionMm : null,
+          shortedObstacles: alignment?.shortedObstacles ?? 0,
+          misplaced: alignment?.misplaced ?? false,
+          misplacedReason: alignment?.reason,
           rings: sourceByPour?.get(id) ?? [],
         });
       }
@@ -896,7 +1099,7 @@ async function addPlaneLayerCopper(
   return signalTracks;
 }
 
-function canonicalizeNetNames(names: string[]): Map<string, string> {
+function canonicalizeNetNames(names: string[], warnings?: string[]): Map<string, string> {
   const counts = new Map<string, Map<string, number>>();
   for (const n of names) {
     if (!n) continue;
@@ -916,6 +1119,9 @@ function canonicalizeNetNames(names: string[]): Map<string, string> {
       }
     }
     if (best) canon.set(k, best);
+    if (warnings && m.size >= 2) {
+      warnings.push(formatCaseHygieneWarning([...m.keys()]));
+    }
   }
   return canon;
 }
@@ -1063,8 +1269,61 @@ interface CachedBoardSnapshot {
   tracks: Track[];
   vias: Via[];
   pads: CheckPad[];
+  components: CheckComponent[];
   copperByLayer: Map<number, Map<string, Paths>>;
+  misplacedPours: MisplacedPourInfo[];
   warnings: string[];
+}
+
+async function readComponentsForCheck(pads: CheckPad[], rawNames: string[]): Promise<CheckComponent[]> {
+  const api = eda.pcb_PrimitiveComponent;
+  if (typeof api?.getAll !== 'function') return [];
+  const rawComps = (await api.getAll().catch(() => [])) ?? [];
+  if (!rawComps.length) return [];
+
+  const padsById = new Map<string, CheckPad>(pads.map((p) => [p.id, p]));
+  const components: CheckComponent[] = [];
+  const t0 = nowMs();
+
+  for (const c of rawComps) {
+    const compId = c.getState_PrimitiveId();
+    const designator = c.getState_Designator() || compId;
+    const padIds: string[] = [];
+    if (typeof api.getAllPinsByPrimitiveId === 'function' && nowMs() - t0 < COMPONENT_PINS_BUDGET_MS) {
+      try {
+        const pins = (await withTimeout(api.getAllPinsByPrimitiveId(compId), 1000, `getAllPinsByPrimitiveId(${compId})`)) ?? [];
+        for (const p of pins) {
+          const padId = p.getState_PrimitiveId();
+          const net = p.getState_Net() ?? '';
+          if (net) rawNames.push(net);
+          padIds.push(padId);
+          const existing = padsById.get(padId);
+          if (existing) {
+            existing.componentId = compId;
+            if (!existing.net && net) existing.net = net;
+          } else {
+            const layer = p.getState_Layer() as number;
+            const hole = p.getState_Hole();
+            const added: CheckPad = {
+              id: padId,
+              net,
+              layer: layer === LAYER_MULTI ? MULTI_LAYER : layer,
+              at: conv(p.getState_X(), p.getState_Y()),
+              holeDiameter: hole ? Number(hole[1] ?? 0) * MIL : 0,
+              componentId: compId,
+            };
+            pads.push(added);
+            padsById.set(padId, added);
+          }
+        }
+      } catch {
+        // Optional per-component pin lookup; skip cleanly on API failure.
+      }
+    }
+    components.push({ id: compId, designator, padIds });
+  }
+
+  return components;
 }
 
 let boardCache: CachedBoardSnapshot | undefined;
@@ -1155,7 +1414,10 @@ export async function readBoardForCheck(refresh = false, capture?: CopperCapture
     };
   });
 
-  const copperByLayer = await readCopperByLayer(copperIds, warnings, capture);
+  const components = await readComponentsForCheck(pads, rawNames);
+  const boardOutline = await readBoardOutline(rawLines);
+  const misplacedPours: MisplacedPourInfo[] = [];
+  const copperByLayer = await readCopperByLayer(copperIds, boardOutline, vias, pads, warnings, misplacedPours, capture);
   const signalTracks = await addPlaneLayerCopper(copperByLayer, copperIds, stackup, tracks, vias, pads, warnings);
   tracks.length = 0;
   tracks.push(...signalTracks);
@@ -1163,11 +1425,12 @@ export async function readBoardForCheck(refresh = false, capture?: CopperCapture
     for (const net of map.keys()) rawNames.push(net);
   }
 
-  const knownNets = canonicalizeNetNames(rawNames);
+  const knownNets = canonicalizeNetNames(rawNames, warnings);
   const fixNet = (n: string) => (n ? knownNets.get(netKey(n)) ?? n : n);
   for (const t of tracks) t.net = fixNet(t.net);
   for (const v of vias) v.net = fixNet(v.net);
   for (const p of pads) p.net = fixNet(p.net);
+  for (const mp of misplacedPours) mp.net = fixNet(mp.net);
   for (const [layerId, byNet] of copperByLayer) {
     const unified = new Map<string, Paths>();
     for (const [net, paths] of byNet) {
@@ -1189,7 +1452,9 @@ export async function readBoardForCheck(refresh = false, capture?: CopperCapture
     tracks,
     vias,
     pads,
+    components,
     copperByLayer,
+    misplacedPours,
     warnings,
   };
   return boardCache;
@@ -1234,7 +1499,7 @@ function summarizePour(p: CapturedPour, at: Pt, radius: number): ProbePour {
     return boxDist(bbox([scaleRing(a.ring, p.scale ?? 1)]), at) - boxDist(bbox([scaleRing(b.ring, p.scale ?? 1)]), at);
   });
   const limited = nearby.slice(0, 40);
-  const shift = centerShift(bbox(p.outline), bbox(p.scaled));
+  const shift = centerShift(bbox(p.effectiveOutline), bbox(p.scaled));
   return {
     id: p.id,
     name: p.name,
@@ -1245,10 +1510,14 @@ function summarizePour(p: CapturedPour, at: Pt, radius: number): ProbePour {
     inScaled,
     inDecoded,
     outlineBBox: boxOf(bbox(p.outline)),
+    effectiveOutlineBBox: boxOf(bbox(p.effectiveOutline)),
     rawBBox: boxOf(bbox(p.raw)),
     scaledBBox: boxOf(bbox(p.scaled)),
     centerShiftMm: shift,
     bboxDeltaMm: bboxDelta(bbox(p.outline), bbox(p.scaled)),
+    protrusionMm: p.protrusionMm,
+    shortedObstacles: p.shortedObstacles,
+    misplaced: p.misplaced,
     ...(nearby.length > limited.length ? { ringsTruncated: true } : {}),
     rings: limited.map((r) => {
       const scaled = scaleRing(r.ring, p.scale ?? 1);
@@ -1340,7 +1609,9 @@ export function snapshotToCheckInput(snap: CachedBoardSnapshot): CheckBoardInput
     tracks: snap.tracks,
     vias: snap.vias,
     pads: snap.pads,
+    components: snap.components,
     copperByLayer: snap.copperByLayer,
+    misplacedPours: snap.misplacedPours,
     warnings: snap.warnings,
   };
 }

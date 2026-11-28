@@ -28,8 +28,8 @@ test('net names that differ only in case are one net, spelt as most of its coppe
   assert.deepEqual(b.tracks.map((t) => t.net), ['3v3', '3v3', '3v3', 'GND', 'SDA']);
   assert.equal(b.pours[0].net, 'GND');
   assert.deepEqual(b.warnings, [
-    'Nets 3V3 and 3v3 differ only in letter case; EasyEDA takes them as one net, analysed as 3v3.',
-    'Nets GND, gnd and Gnd differ only in letter case; EasyEDA takes them as one net, analysed as GND.',
+    'Net hygiene: nets 3V3 and 3v3 differ only in case; probably merged by EasyEDA, rename for clarity.',
+    'Net hygiene: nets GND, gnd and Gnd differ only in case; probably merged by EasyEDA, rename for clarity.',
   ]);
   const clean = unifyNetCase({ ...mixed(), nets: ['SDA'], tracks: mixed().tracks.slice(4), vias: [], pads: [], pours: [] });
   assert.deepEqual(clean.warnings, [], 'a board without case variants is left as it is');

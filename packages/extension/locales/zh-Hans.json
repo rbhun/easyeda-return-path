@@ -143,5 +143,6 @@
 	"Flagged return loop (9h² or more)": "需处理的回流环路（9h² 及以上）",
 	"Solver error (outside ±h, not an excursion)": "求解异常（超出 ±h，且不是一次偏移）",
 	"Minor cuts, vias, closure and choke points": "小切口、回流过孔、驱动端闭合与瓶颈",
-	"Check marks: yellow hatch is a noted loop, red a flagged loop, magenta a stretch left outside ±h. White ticks and circles are minor cuts, return vias, the driver closure and choke points.": "检查标记：黄色阴影为需注意的环路，红色为需处理的环路，品红为留在 ±h 之外的一段。白色短线和圆标记小切口、回流过孔、驱动端闭合和瓶颈。"
+	"Check marks: yellow hatch is a noted loop, red a flagged loop, magenta a stretch left outside ±h. White ticks and circles are minor cuts, return vias, the driver closure and choke points.": "检查标记：黄色阴影为需注意的环路，红色为需处理的环路，品红为留在 ±h 之外的一段。白色短线和圆标记小切口、回流过孔、驱动端闭合和瓶颈。",
+	"(Assumed from the net name; set the real speed in BoardInfo or HF check.)": "（根据网络名假定；请在 BoardInfo 或 HF 检查中设置实际速率。）"
 }

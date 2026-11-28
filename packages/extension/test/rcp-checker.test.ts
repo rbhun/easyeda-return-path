@@ -246,3 +246,95 @@ test('respects skipNets and minSegmentLengthMm rules', () => {
   const reported = checkNetGeometry(input, 'SHORT_SIG', { minSegmentLengthMm: 0.1 });
   assert.equal(reported.findings.length, 1);
 });
+
+test('Item 2: misplaced live pour on a relevant layer reports net as not assessed instead of 0 findings', () => {
+  const gndIn1 = union([rect(25, 25, 40, 40)]);
+  const input: CheckBoardInput = {
+    stackup: make4LayerStackup(),
+    tracks: [{ id: 't_sck', net: 'SCK', layer: 1, a: { x: 10, y: 25 }, b: { x: 38, y: 25 }, width: 0.15 }],
+    vias: [],
+    copperByLayer: new Map([[15, new Map([['GND', gndIn1]])]]),
+    misplacedPours: [
+      {
+        id: 'POUR5',
+        name: 'GND_IN1',
+        net: 'GND',
+        layer: 15,
+        scale: 10,
+        protrusionMm: 7.3,
+        centerShiftMm: { x: 7.3, y: 0 },
+        shortedObstacles: 2,
+        reason: 'computed fill protrudes 7.3 mm outside its pour/board outline (threshold 0.5 mm)',
+      },
+    ],
+  };
+
+  const blocked = checkNetGeometry(input, 'SCK');
+  assert.equal(blocked.assessed, false);
+  assert.ok(blocked.notAssessedReason && /GND_IN1/.test(blocked.notAssessedReason) && /7\.3/.test(blocked.notAssessedReason));
+  assert.equal(blocked.findings.length, 0);
+  assert.ok(blocked.warnings.some((w) => /not assessed/i.test(w)));
+
+  // A misplaced pour on an unrelated layer (e.g. Bottom layer 2 when trace is on Top over Inner1) does not block assessment.
+  const unrelated = checkNetGeometry(
+    {
+      ...input,
+      misplacedPours: [{ ...input.misplacedPours![0], layer: 2 }],
+    },
+    'SCK',
+  );
+  assert.notEqual(unrelated.assessed, false);
+  assert.equal(unrelated.findings.length, 0);
+});
+
+test('Item 3: reference ground defaults to driver ground pin, flags domain_crossing over 48V_PGND, and honors BoardInfo override', () => {
+  // Inner1 has GND on left (x in [0, 20]) and 48V_PGND on right (x in [20.5, 40]).
+  const gndLeft = union([rect(10, 20, 20, 30)]);
+  const pgndRight = union([rect(30.25, 20, 19.5, 30)]);
+  const input: CheckBoardInput = {
+    stackup: make4LayerStackup(),
+    tracks: [{ id: 't1', net: 'SCK', layer: 1, a: { x: 5, y: 20 }, b: { x: 35, y: 20 }, width: 0.15 }],
+    vias: [],
+    components: [{ id: 'c_u1', designator: 'U1', padIds: ['p_sig', 'p_gnd', 'p_vdd'] }],
+    pads: [
+      { id: 'p_sig', net: 'SCK', layer: 1, at: { x: 5, y: 20 }, holeDiameter: 0, componentId: 'c_u1', pinName: 'SCK' },
+      { id: 'p_gnd', net: 'GND', layer: 1, at: { x: 5, y: 22 }, holeDiameter: 0, componentId: 'c_u1', pinName: 'GND' },
+      { id: 'p_vdd', net: '3V3', layer: 1, at: { x: 5, y: 18 }, holeDiameter: 0, componentId: 'c_u1', pinName: 'VDD' },
+    ],
+    copperByLayer: new Map([
+      [
+        15,
+        new Map([
+          ['GND', gndLeft],
+          ['48V_PGND', pgndRight],
+        ]),
+      ],
+    ]),
+  };
+
+  // Default reference = driver U1's ground pin net (GND), NOT ["48V_PGND", "GND"].
+  const res = checkNetGeometry(input, 'SCK', { planeEdgeClearanceFactor: 0 });
+  assert.deepEqual(res.referenceNetsUsed, ['GND']);
+  const crossings = res.findings.filter((f) => f.kind === 'domain_crossing');
+  assert.equal(crossings.length, 1);
+  assert.equal(crossings[0].severity, 'error');
+  assert.match(crossings[0].detail, /48V_PGND/);
+
+  // BoardInfo overrides the default reference ground domain.
+  const overridden = checkNetGeometry(
+    {
+      ...input,
+      boardInfo: {
+        nets: [{ net: 'SCK', reference: '48V_PGND on In1' }],
+        loads: [],
+        layers: [],
+      },
+    },
+    'SCK',
+    { planeEdgeClearanceFactor: 0 },
+  );
+  assert.deepEqual(overridden.referenceNetsUsed, ['48V_PGND']);
+  const gndCrossings = overridden.findings.filter((f) => f.kind === 'domain_crossing');
+  assert.equal(gndCrossings.length, 1);
+  assert.match(gndCrossings[0].detail, /GND/);
+});

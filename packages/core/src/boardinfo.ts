@@ -293,6 +293,35 @@ export function mergeBoardInfo(base: BoardInfo, more: BoardInfo): BoardInfo {
 
 export const netInfo = (info: BoardInfo, net: string) => info.nets.find(n => sameNet(n.net, net));
 
+const REF_LAYER_WORDS = /^(?:on|in\d*|inner\d*|top|bottom|layer|plane|copper|pour|pours|solid|and|or)$/i;
+
+/**
+ * Extracts reference net names from a BoardInfo `reference` cell such as
+ * `"GND"`, `"48V_PGND"`, `"GND on In1"`, or `"GND, AGND"`.
+ * Resolves spellings against `knownNets` when provided.
+ */
+export function parseReferenceNets(ref: string | undefined, knownNets?: Iterable<string>): string[] {
+  if (!ref || !ref.trim()) return [];
+  const known = new Map<string, string>();
+  if (knownNets) {
+    for (const n of knownNets) {
+      if (n && !known.has(n.toLowerCase())) known.set(n.toLowerCase(), n);
+    }
+  }
+  // Drop parenthetical notes like "(Inner1)" and trailing "on In1 / Inner2" layer hints.
+  const cleaned = ref
+    .replace(/\([^)]*\)/g, ' ')
+    .replace(/\s+on\s+.*$/i, '')
+    .trim();
+  if (!cleaned) return [];
+  const rawTokens = cleaned
+    .split(/[,;/|]+|\s+/)
+    .map((s) => s.trim())
+    .filter((s) => s.length > 0 && !REF_LAYER_WORDS.test(s));
+  const resolved = rawTokens.map((tok) => known.get(tok.toLowerCase()) ?? tok);
+  return uniqueNets(resolved);
+}
+
 /** A rail as the board info gives it: voltage, source part and the loads with their currents. */
 export interface RailInfo {
   voltage?: number;
