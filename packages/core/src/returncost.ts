@@ -1,10 +1,12 @@
 // One return for a signal net: the path of least loop area through the ground copper.
 //
-// Cost per millimetre is eps + d/h, where d is the distance to the signal and h the dielectric
-// height, so walking the trace (d = 0) is almost free and any shortcut pays the area it encloses.
-// A via is an edge only where that via actually touches ground copper on both layers. Where the
-// forward trace's centreline lies on reference copper the return is that centreline. The search
-// runs only where the centreline itself is off the copper, and only that is a detour.
+// Cost per millimetre is eps + d/h, where d is the distance to the signal and h the nearest
+// dielectric height, so walking the trace (d = 0) is almost free and any shortcut pays the area
+// it encloses. Any GND plane is valid; when several cover the trace the closest in z is used
+// (Bottom → Inner2 over Inner1). A via is an edge only where that via actually touches ground
+// copper on both layers. Where the forward trace's centreline lies on reference copper the return
+// is that centreline. The search runs only where the centreline itself is off the copper, and
+// only that is a detour.
 import { buildChains } from './analyze.js';
 import type { Steps } from './budget.js';
 import { isGroundNet, returnPads } from './dc/rails.js';
@@ -210,6 +212,24 @@ function segmentOnCopper(paths: Paths, a: Pt, b: Pt): boolean {
     if (!pointInPaths(p, paths)) return false;
   }
   return true;
+}
+
+/**
+ * Like segmentOnCopper, but skips a short clearance at each end. A hop between signal vias has its
+ * endpoints in the antipads; the open centreline can still lie on the plane and should snap there.
+ */
+function segmentOnCopperOpen(paths: Paths, a: Pt, b: Pt, endClear = 1.0): boolean {
+  const L = dist(a, b);
+  if (L <= 2 * endClear + 1e-9) return segmentOnCopper(paths, a, b);
+  const ux = (b.x - a.x) / L;
+  const uy = (b.y - a.y) / L;
+  return segmentOnCopper(paths, { x: a.x + ux * endClear, y: a.y + uy * endClear }, { x: b.x - ux * endClear, y: b.y - uy * endClear });
+}
+
+/** True when both endpoints sit on via pads — a layer hop whose antipads break a strict cover check. */
+function hopBetweenVias(board: Board, a: Pt, b: Pt): boolean {
+  const onVia = (p: Pt) => board.vias.some((v) => dist(v.at, p) <= v.diameter / 2 + 0.05);
+  return onVia(a) && onVia(b);
 }
 
 function pathOnCopper(paths: Paths | undefined, arc: Path): boolean {
@@ -917,20 +937,29 @@ export function* solveReturnCost(board: Board, signal: string, ref: Map<number, 
     const sa = wi === 0 ? wp : waypoints[wi - 1];
     const sb = wi === 0 ? (waypoints[1] ?? wp) : wp;
     const segD = (p: Pt) => distPointSeg(p, sa, sb);
-    // On copper, the return is the forward projection, on the closest layer that covers it.
-    // The search runs only for a stretch no reference copper covers.
+    // On copper, the return is the forward projection on the closest GND plane that covers it
+    // (any plane is valid; nearer in z wins, so Bottom → Inner2 over Inner1). A gap falls through
+    // to the search, whose cost also prefers the closer plane.
     if (wi > 0) {
       const prev = waypoints[wi - 1];
-      const zA = project(lines, prev)?.line.layer;
-      const zB = project(lines, wp)?.line.layer;
       const zOf = (id: number | undefined) => board.stackup.copper.find((l) => l.id === id)?.z ?? sigZ;
-      const z = (zOf(zA) + zOf(zB)) / 2;
+      // Layer of this stretch: the chain under the midpoint. Via junctions sit on two layers, so
+      // projecting the endpoints alone would call a Bottom hop a Top hop and pick Inner1.
+      const mid = { x: (prev.x + wp.x) / 2, y: (prev.y + wp.y) / 2 };
+      const sigLayer = project(lines, mid)?.line.layer ?? project(lines, wp)?.line.layer;
+      const z = zOf(sigLayer);
       let cover = -1;
       let coverZ = Infinity;
+      const viaHop = hopBetweenVias(board, prev, wp);
       for (let li = 0; li < layers.length; li++) {
-        if (!segmentOnCopper(sheets.get(layers[li].id) ?? [], prev, wp)) continue;
+        const sheet = sheets.get(layers[li].id) ?? [];
+        // Skip antipads only on a via-to-via hop; a single via end (e.g. Top stub) must not open
+        // cover a plane and pull the return off the ground-via path beside a meander.
+        const on =
+          segmentOnCopper(sheet, prev, wp) || (viaHop && segmentOnCopperOpen(sheet, prev, wp));
+        if (!on) continue;
         const dz = Math.abs(layers[li].z - z);
-        if (dz < coverZ) {
+        if (dz < coverZ - 1e-9) {
           coverZ = dz;
           cover = li;
         }
@@ -943,7 +972,12 @@ export function* solveReturnCost(board: Board, signal: string, ref: Map<number, 
           if (last && dist(last, p) < cell * 0.25) continue;
           raw.push({ x: p.x, y: p.y, layer: layers[cover].id, d: 0 });
         }
-        const c = nearestCell(g, layers[cover].copper, wp, cell * 2);
+        // Via antipads clear the grid at wp; seed the next search from copper just before the hole.
+        const inset = dist(prev, wp) > cell * 4
+          ? { x: wp.x - ((wp.x - prev.x) / dist(prev, wp)) * cell * 3, y: wp.y - ((wp.y - prev.y) / dist(prev, wp)) * cell * 3 }
+          : wp;
+        let c = nearestCell(g, layers[cover].copper, inset, cell * 4);
+        if (c < 0) c = nearestCell(g, layers[cover].copper, wp, cell * 8);
         if (c >= 0) frontier = [node(cover, c)];
         continue;
       }

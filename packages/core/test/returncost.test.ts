@@ -252,3 +252,63 @@ test('half the return current is the strip ±h around the trace', () => {
   assert.ok(!pointInPaths({ x: 15, y: 10 + 1.3 * h }, half), 'outside ±h');
   assert.ok(pointInPaths({ x: 15, y: 10 + 1.3 * h }, an.chains.flatMap((c) => c.band)), 'the ±3h band still reaches there');
 });
+
+test('a Bottom chain returns on Inner2, not the first GND plane in the stack', () => {
+  // 4-layer DIN-like hop: Top → Bottom → Top. Both inners have GND; Bottom must use Inner2 (0.21 mm),
+  // not Inner1 (1.3 mm away) just because Inner1 also covers the segment.
+  const IN1 = 15;
+  const IN2 = 16;
+  const sheet = [rect(20, 10, 44, 24)];
+  const tracks: Track[] = [
+    { id: 't0', net: 'SIG', layer: TOP, a: { x: 2, y: 10 }, b: { x: 10, y: 10 }, width: 0.2 },
+    { id: 't1', net: 'SIG', layer: BOT, a: { x: 10, y: 10 }, b: { x: 18, y: 10 }, width: 0.2 },
+    { id: 't2', net: 'SIG', layer: TOP, a: { x: 18, y: 10 }, b: { x: 28, y: 10 }, width: 0.2 },
+  ];
+  const pads = ends.map((p) => (p.id === 's1' ? { ...p, at: { x: 2, y: 10 } } : p.id === 's2' ? { ...p, at: { x: 28, y: 10 } } : p));
+  const b: Board = {
+    outline: [rect(20, 10, 48, 28)],
+    stackup: {
+      copper: [
+        { id: TOP, name: 'Top Layer', index: 0, z: 0, thicknessMm: 0.035 },
+        { id: IN1, name: 'Inner1', index: 1, z: 0.21, thicknessMm: 0.017 },
+        { id: IN2, name: 'Inner2', index: 2, z: 1.275, thicknessMm: 0.017 },
+        { id: BOT, name: 'Bottom Layer', index: 3, z: 1.485, thicknessMm: 0.035 },
+      ],
+      dielectrics: [
+        { name: 'pp1', thicknessMm: 0.21 },
+        { name: 'core', thicknessMm: 1.065 },
+        { name: 'pp2', thicknessMm: 0.21 },
+      ],
+    },
+    nets: ['SIG', 'GND'],
+    tracks,
+    vias: [
+      { id: 'g0', net: 'GND', at: { x: 1, y: 8 }, drill: 0.3, diameter: 0.6, stitching: true },
+      { id: 'sv0', net: 'SIG', at: { x: 10, y: 10 }, drill: 0.3, diameter: 0.6, stitching: false },
+      { id: 'sv1', net: 'SIG', at: { x: 18, y: 10 }, drill: 0.3, diameter: 0.6, stitching: false },
+      { id: 'g1', net: 'GND', at: { x: 10.8, y: 10.8 }, drill: 0.3, diameter: 0.6, stitching: true },
+      { id: 'g2', net: 'GND', at: { x: 17.2, y: 9.2 }, drill: 0.3, diameter: 0.6, stitching: true },
+    ],
+    pads,
+    components: [
+      { id: 'u1', designator: 'U1', at: { x: 2, y: 10 }, rotation: 0, layer: TOP, padIds: ['s1', 'g1'] },
+      { id: 'u2', designator: 'U2', at: { x: 28, y: 10 }, rotation: 0, layer: TOP, padIds: ['s2'] },
+    ],
+    pours: [
+      { id: 'p1', net: 'GND', layer: IN1, name: 'Inner1 GND', priority: 1, outline: sheet, poured: sheet },
+      { id: 'p2', net: 'GND', layer: IN2, name: 'Inner2 GND', priority: 1, outline: sheet, poured: sheet },
+    ],
+    keepouts: [],
+    warnings: [],
+  };
+  const an = analyzeNet(b, 'SIG', { drivers: ['U1'] });
+  const bottom = an.chains.find((c) => c.chain.layer === BOT);
+  assert.ok(bottom, 'a Bottom chain exists');
+  assert.equal(bottom!.ref?.layer, IN2, 'Bottom references Inner2 (nearest above), not Inner1');
+  const bottomReturn = an.returnPath.traces.filter((t) => t.layer === IN2 && t.pts.some((p) => p.x >= 10 && p.x <= 18));
+  assert.ok(bottomReturn.length, 'a return stretch under the Bottom hop on Inner2');
+  assert.ok(
+    !an.returnPath.traces.some((t) => t.layer === IN1 && t.pts.some((p) => p.x > 11 && p.x < 17)),
+    'no Inner1 return along the open Bottom centreline',
+  );
+});
