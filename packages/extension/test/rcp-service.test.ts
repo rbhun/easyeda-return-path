@@ -8,6 +8,7 @@ import { MAX_REPLY_BYTES, RCP_TOPICS, registerRcpServices, resetRcpServiceState 
 import type {
   AnalysisJobReplyData,
   CheckNetReplyData,
+  ProbeCopperReply,
   ClearMarkersReplyData,
   InfoReplyData,
   ListNetsReplyData,
@@ -268,10 +269,10 @@ test('the Return Path extension.json stays the one shipped extension and activat
   assert.equal(fs.existsSync(path.join(__dirname, '..', '..', 'mcp-rcp')), false, 'no separate mcp-rcp extension package');
 });
 
-test('registers all 10 mcp.rcp.* topics matching the bridge topic regex, once per message bus', () => {
+test('registers all 11 mcp.rcp.* topics matching the bridge topic regex, once per message bus', () => {
   const env = installMockEda();
   const topicPattern = /^mcp\.[A-Za-z0-9][A-Za-z0-9_.-]{0,119}$/;
-  assert.equal(RCP_TOPICS.length, 10);
+  assert.equal(RCP_TOPICS.length, 11);
   for (const topic of RCP_TOPICS) {
     assert.ok(topicPattern.test(topic), `topic ${topic} must satisfy bridge regex`);
     assert.ok(env.rpcs.has(topic), `topic ${topic} should be registered on public bus`);
@@ -372,6 +373,58 @@ test('mcp.rcp.checkNet keeps a trace on a copper island inside a pour hole off p
   assert.ok(reply.data.segmentsChecked >= 1);
   const voids = reply.data.findings.filter((f) => f.kind === 'plane_void');
   assert.equal(voids.length, 0, voids.map((f) => `${f.lengthMm} ${f.detail}`).join('; '));
+  assert.ok(reply.data.warnings?.some((w) => /pouredScale k=1/.test(w) && /outline bbox/.test(w) && /raw fill bbox/.test(w) && /scaled fill bbox/.test(w)));
+});
+
+test('mcp.rcp.probeCopper reports the island as GND and the hole around it as empty', async () => {
+  const env = installMockEda({ islandInHole: true });
+  const onIsland = await env.call<ProbeCopperReply>('mcp.rcp.probeCopper', { layer: 2, x: 20, y: 20, radiusMm: 1 });
+  assert.equal(onIsland.ok, true);
+  if (!onIsland.ok) return;
+  assert.deepEqual(onIsland.data.nets, ['GND']);
+  assert.equal(onIsland.data.unit, 'mm');
+  const pour = onIsland.data.pours.find((p) => p.id === 'POUR_GND_BOT');
+  assert.ok(pour, onIsland.data.verdict);
+  assert.equal(pour.scale, 1);
+  assert.equal(pour.depthAfterScale % 2, 1);
+  assert.equal(pour.inDecoded, true);
+  assert.ok(pour.outlineBBox && pour.rawBBox && pour.scaledBBox);
+  assert.ok(Math.abs(pour.centerShiftMm?.x ?? 99) < 0.05 && Math.abs(pour.centerShiftMm?.y ?? 99) < 0.05);
+  assert.ok(pour.rings.some((r) => r.containsPointScaled && r.ringIndex === 2));
+  assert.match(pour.note, /getState_PourFills\(\) has copper/);
+
+  const inHole = await env.call<ProbeCopperReply>('mcp.rcp.probeCopper', { layer: 2, x: 14, y: 20, radiusMm: 1 });
+  assert.equal(inHole.ok, true);
+  if (!inHole.ok) return;
+  assert.deepEqual(inHole.data.nets, []);
+  const holePour = inHole.data.pours.find((p) => p.id === 'POUR_GND_BOT');
+  assert.ok(holePour);
+  assert.equal(holePour.depthAfterScale % 2, 0);
+  assert.equal(holePour.inDecoded, false);
+  assert.match(holePour.note, /stored fill is a hole/);
+  assert.match(inHole.data.verdict, /Decoded copper does not cover this point/);
+});
+
+test('mcp.rcp.probeCopper keeps a 10-mil pour fill on the outline', async () => {
+  const env = installMockEda({ islandInHole: true, pouredUnitMil: 10 });
+  const reply = await env.call<ProbeCopperReply>('mcp.rcp.probeCopper', { layer: 2, x: 20, y: 20 });
+  assert.equal(reply.ok, true);
+  if (!reply.ok) return;
+  assert.deepEqual(reply.data.nets, ['GND']);
+  assert.equal(reply.data.radiusMm, 2);
+  const pour = reply.data.pours.find((p) => p.id === 'POUR_GND_BOT');
+  assert.ok(pour);
+  assert.equal(pour.scale, 10);
+  assert.equal(pour.depthBeforeScale % 2, 0, 'before scale the 10-mil fill sits near the origin');
+  assert.equal(pour.depthAfterScale % 2, 1);
+  assert.ok(Math.abs(pour.centerShiftMm?.x ?? 99) < 0.05);
+});
+
+test('mcp.rcp.probeCopper rejects a request without a point', async () => {
+  const env = installMockEda();
+  const reply = await env.call<ProbeCopperReply>('mcp.rcp.probeCopper', { layer: 2 });
+  assert.equal(reply.ok, false);
+  if (!reply.ok) assert.match(reply.error, /x/);
 });
 
 test('mcp.rcp.checkNet treats an Inner1 PLANE layer as one sheet with keepouts cut out', async () => {
