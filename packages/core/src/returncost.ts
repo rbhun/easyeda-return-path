@@ -12,11 +12,17 @@ import type { Steps } from './budget.js';
 import { isGroundNet, returnPads } from './dc/rails.js';
 import { cellCentre, fillPaths, fillTrack, inGrid, supercover, type Grid } from './dc/raster.js';
 import { guessDrivers, isPassive } from './driver.js';
-import { dist, distPointSeg, pointInPaths, Polyline } from './geom.js';
+import { dist, distPointSeg, distToPaths, pointInPaths, Polyline } from './geom.js';
+import { sameNet } from './nets.js';
 import type { LayerCopper } from './refcopper.js';
 import { MULTI_LAYER, type Board, type Pad, type Path, type Paths, type Pt, type Track } from './types.js';
 
 const MIL = 0.0254;
+/**
+ * A ground via this far outside the pad copper still belongs to that pad.
+ * A large pad cannot hold the via any closer than this: 100 mil.
+ */
+export const BESIDE_PAD_MM = 100 * MIL;
 /** 3 mil raster, 63 mil dielectric (a 1.6 mm two-layer board) when the stackup does not say. */
 export const DEFAULT_GRID_MM = 3 * MIL;
 export const DEFAULT_HEIGHT_MM = 63 * MIL;
@@ -241,12 +247,11 @@ function pathOnCopper(paths: Paths | undefined, arc: Path): boolean {
   return true;
 }
 
-/** A via sits in this pad's copper: inside the shape, or within the pad's own reach. */
+/** A via sits in this pad's copper, or within 100 mil of it. The margin is from the copper edge. */
 function viaInPad(at: Pt, pad: Pad): boolean {
   if (pad.shape.length && pointInPaths(at, pad.shape)) return true;
-  let r = 0;
-  for (const path of pad.shape) for (const q of path) r = Math.max(r, dist(pad.at, q));
-  return dist(at, pad.at) <= (r > 0 ? r + 0.2 : 0.6);
+  if (pad.shape.length) return distToPaths(at, pad.shape) <= BESIDE_PAD_MM + 1e-6;
+  return dist(at, pad.at) <= BESIDE_PAD_MM + 1e-6;
 }
 
 /**
@@ -266,7 +271,7 @@ function pickClosure(
   const none = { nodes: [] as number[], top: [] as Path, topLayer: 0 };
   if (!pads.length || !signalAt) return none;
   const padNets = new Set(pads.map((p) => p.net).filter((n): n is string => !!n));
-  const vias = board.vias.filter((v) => !!v.net && padNets.has(v.net));
+  const vias = board.vias.filter((v) => !!v.net && pads.some((p) => p.net && sameNet(v.net, p.net)));
   if (!vias.length) return none;
   const N = g.nx * g.ny;
   const ref = layers[refLi];
@@ -284,7 +289,7 @@ function pickClosure(
   const refDist = pinC >= 0 ? copperDistance(refSeed, ref.copper, g) : null;
   const scored: { at: Pt; cost: number; cell: number; topC: number; joined: boolean }[] = [];
   for (const v of vias) {
-    const touched = pads.some((p) => p.net === v.net && viaInPad(v.at, p));
+    const touched = pads.some((p) => p.net && sameNet(p.net, v.net) && viaInPad(v.at, p));
     let topMm = touched ? 0 : Infinity;
     let topC = -1;
     if (top && topDist) {

@@ -2,6 +2,14 @@
 
 Every change raises the patch number (`0.1.x`) and adds an entry here, newest first. The major and minor numbers change only when the owner declares a milestone; that entry's heading then ends with `- Milestone: <name>`. One version covers the whole repository: `packages/extension/extension.json` and every workspace `package.json` carry it, and the `.eext` file name includes it. `npm run check:version` checks this, and CI checks on pull requests that only the patch number went up (unless a milestone is declared).
 
+## [0.1.106] - 2026-11-29
+
+From Balazs: OSC_IN still says X1 has no ground via, though the crystal is surrounded by them and the closest is 100 mil off the large pad. OSC_OUT says U12’s ground via is 5.9 mm from the pin and to add one within 1 mm. BCLK says the return detours around WCLK, though the return follows BCLK’s own jog.
+
+- **A ground via within 100 mil of the pad copper is the closure.** The distance is measured from the copper edge, so a via that cannot sit on a large pad still counts. X1 no longer loses 60 points for a via that is already as close as the pad allows.
+- **A via already on the ground pad is not a missing via.** The millimetres from the signal pin to that via are the two pins. The check does not ask for another via there, and it does not take points for the package spacing. A via that is actually far from the ground pad is still flagged.
+- **A return that stays with the trace is not an extra loop.** An offset under 1 mm that encloses less than 2.5 mm² follows the trace, including a jog the trace itself makes. It is not scored, and a neighbour that only runs beside the pair is not named as the thing being detoured around. A real offset of a few millimetres is still a note.
+
 ## [0.1.105] - 2026-11-29
 
 From Balazs: with the panel open, Escape did nothing. He could start a wire or select a part, but could not leave the wire or clear the selection until he closed the panel and pressed Escape twice.
