@@ -26,7 +26,7 @@ type Api = {
 	sys_FileSystem?: {
 		getEdaPath?: () => Promise<string>;
 		createDirectoryInFileSystem?: (p: string) => Promise<boolean>;
-		saveFileToFileSystem?: (uri: string, data: Blob, name?: string) => Promise<boolean>;
+		saveFileToFileSystem?: (uri: string, data: Blob, name?: string, force?: boolean) => Promise<boolean>;
 		saveFile?: (data: Blob, name?: string) => Promise<void>;
 	};
 };
@@ -217,6 +217,43 @@ function filesSettled(): Promise<void> {
 	return chain;
 }
 
+function delay(ms: number): Promise<void> {
+	return new Promise(resolve => { after(ms, resolve); });
+}
+
+type SaveCall = (uri: string, data: Blob, name?: string, force?: boolean) => Promise<boolean | undefined>;
+
+/**
+ * Writes one file into `dir`.
+ * EasyEDA returns false when the file is already there and overwrite was not requested — the log is
+ * rewritten every run, and a run file whose first save was slow is written again under the same name.
+ * A full path that still comes back false (or throws "could not write") is tried as the folder plus
+ * the file name, which is the other form the API accepts. Overwrite is forced on both.
+ */
+async function putFile(dir: string, name: string, blob: Blob): Promise<void> {
+	const save = api().sys_FileSystem?.saveFileToFileSystem as SaveCall | undefined;
+	if (!save)
+		throw new Error(NO_SAVE);
+	const sep = sepOf(dir);
+	const path = `${dir}${sep}${name}`;
+	const folder = `${dir}${sep}`;
+	const tries: Array<[string, string | undefined]> = [[path, undefined], [folder, name]];
+	let why = `saveFileToFileSystem returned false for ${name}`;
+	for (const [uri, fileName] of tries) {
+		try {
+			if (await save(uri, blob, fileName, true))
+				return;
+		}
+		catch (e) {
+			if (e instanceof TimedOut)
+				throw e;
+			const text = message(e);
+			why = !text || text === 'could not write' ? `could not write ${name}` : text;
+		}
+	}
+	throw new Error(why);
+}
+
 async function resolveLogPath(): Promise<string | null> {
 	logProblem = noFileApi();
 	if (logProblem) {
@@ -256,9 +293,7 @@ function scheduleLogSave(path: string): void {
 			for (;;) {
 				dirty = false;
 				const text = `${buffer().join('\n')}\n`;
-				const ok = await api().sys_FileSystem!.saveFileToFileSystem!(path, new Blob([text], { type: 'text/plain' }));
-				if (!ok)
-					throw new Error('sys_FileSystem.saveFileToFileSystem returned false');
+				await putFile(dir, LOG_FILE, new Blob([text], { type: 'text/plain' }));
 				notedSlow = false;
 				if (!dirty)
 					return true;
@@ -409,8 +444,14 @@ export function chosenRunFolder(): string | undefined {
 
 export async function setRunFolder(folder: string | undefined): Promise<void> {
 	await writeStored(RUN_FOLDER_KEY, folder ?? '');
-	// Choosing the folder is an explicit retry, including over a save that never answered.
-	inFlight = undefined;
+	// The save we stopped waiting for still owns EasyEDA's one file slot. Another save started
+	// over it comes back false ("could not write") and the run files never appear. Wait for it,
+	// then let the next save go.
+	const abandoned = inFlight;
+	if (abandoned)
+		await Promise.race([abandoned, delay(saveTimeouts.fileMs)]);
+	if (inFlight === abandoned)
+		inFlight = undefined;
 	notedSlow = false;
 	logScheduled = false;
 	logTicket++;
@@ -461,10 +502,7 @@ export async function writeRunArtifact(filename: string, text: string, mime = 'a
 	const path = `${folder.dir}${sep}${safe}`;
 	try {
 		await queued('sys_FileSystem.createDirectoryInFileSystem', () => fs.createDirectoryInFileSystem?.(folder.dir!)).catch(() => {});
-		const ok = await queued('sys_FileSystem.saveFileToFileSystem', () =>
-			fs.saveFileToFileSystem!(path, new Blob([text], { type: mime })),
-		);
-		if (!ok) throw new Error('saveFileToFileSystem returned false');
+		await queued('sys_FileSystem.saveFileToFileSystem', () => putFile(folder.dir!, safe, new Blob([text], { type: mime })));
 		log(`run artifact written: ${path}`);
 		return path;
 	} catch (e) {
@@ -493,9 +531,7 @@ async function writeRunFiles(dir: string, base: string, logText: string, results
 	const sep = sepOf(dir);
 	await queued('sys_FileSystem.createDirectoryInFileSystem', () => fs.createDirectoryInFileSystem?.(dir)).catch(() => {});
 	const write = async (name: string, text: string, type: string) => {
-		const ok = await queued('sys_FileSystem.saveFileToFileSystem', () => fs.saveFileToFileSystem!(`${dir}${sep}${name}`, new Blob([text], { type })));
-		if (!ok)
-			throw new Error(`could not write ${dir}${sep}${name}`);
+		await queued('sys_FileSystem.saveFileToFileSystem', () => putFile(dir, name, new Blob([text], { type })));
 	};
 	await write(`${base}.log`, logText, 'text/plain');
 	await write(`${base}.results.json`, resultsText, 'application/json');
@@ -515,6 +551,7 @@ export async function writeUnwrittenRun(): Promise<string | null> {
 	try {
 		const path = await writeRunFiles(folder.dir, run.base, run.log, run.results);
 		unwritten = undefined;
+		toast(t('Run files written to ${1}', path));
 		return path;
 	}
 	catch (e) {
@@ -578,6 +615,11 @@ export async function endRun(): Promise<string | null> {
 			}
 			else if (e instanceof TimedOut) {
 				retry();
+			}
+			else {
+				// A plain refusal is not a timeout, so nothing retries it. Say so on every run: the
+				// folder question is asked once per session, and the next check would otherwise be silent.
+				toast(t('Run files were not written to ${1}: ${2}', folder.dir, why));
 			}
 			return null;
 		}
