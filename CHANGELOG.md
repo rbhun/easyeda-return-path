@@ -8,6 +8,14 @@ From Balazs, on 0.1.109. The short list still looked wrong. RAD_PCM_IN was 15, w
 
 - **That lead is the closure when no driver was named.** The pin names do not say who drives the net, so the check did not treat the via as U12’s. A via farther than 4 mm from the signal pad was left as a detour. A via that sits on this part’s ground pad is the closure however far the pin is across the package. On the 28 Nov save RAD_PCM_IN goes from 15 to 91. The same lead comes off SWO, SWCLK and SWDIO. A via that is not on the part, and farther than 4 mm from the pin, is still scored.
 
+## [0.1.110] - 2026-11-30
+
+From Balazs, on 0.1.109, Run folder `/Users/rbhun/Downloads`. Before every result the client asked about four times: `"_Users_rbhun_Downloads_returnpath-log.txt" already exists. Do you want to replace it?`
+
+- **The running log is not sent through the download save.** `saveFile` is the Electron download. Its second argument is a file name, so `/Users/rbhun/Downloads/returnpath-log.txt` was saved as `_Users_rbhun_Downloads_returnpath-log.txt`. That name was already in the download folder, and the log is written again several times before the result, so each write asked to replace it. The bytes never landed on `returnpath-log.txt` in the chosen folder.
+- **A file the client will not overwrite is removed and written again.** When `saveFileToFileSystem` returns false because the file is already there, that file is deleted and written as a new file. No question is asked.
+- **A folder outside the project directories is written by the desktop filesystem.** Downloads is outside the directories `saveFileToFileSystem` will write, so that call returns false. The same bytes then go to the chosen path through the desktop client's own filesystem, which does not ask. The `.log`, the `.results.json`, and `returnpath-log.txt` land in that folder.
+
 ## [0.1.109] - 2026-11-30
 
 From Balazs, 00:02 CET, Run folder `/Users/rbhun/Downloads`. The `extensionUuid` error is gone. EasyEDA returned false for a new file: `saveFileToFileSystem returned false for return-path_20261129-235610_af684e9b.log`, and the same for `returnpath-log.txt`. `getEdaPath` was empty.
