@@ -2,6 +2,12 @@
 
 Every change raises the patch number (`0.1.x`) and adds an entry here, newest first. The major and minor numbers change only when the owner declares a milestone; that entry's heading then ends with `- Milestone: <name>`. One version covers the whole repository: `packages/extension/extension.json` and every workspace `package.json` carry it, and the `.eext` file name includes it. `npm run check:version` checks this, and CI checks on pull requests that only the patch number went up (unless a milestone is declared).
 
+## [0.1.112] - 2026-11-30
+
+From Balazs, on 0.1.109. The short list still looked wrong. RAD_PCM_IN was 15, with “Return detours around RAD_BCLK near R33 (22.5 mm²)”. The return along the trace is the small 0.6 mm² jog. The 22.5 mm² is the lead from U12’s ground via across the package to the pin.
+
+- **That lead is the closure when no driver was named.** The pin names do not say who drives the net, so the check did not treat the via as U12’s. A via farther than 4 mm from the signal pad was left as a detour. A via that sits on this part’s ground pad is the closure however far the pin is across the package. On the 28 Nov save RAD_PCM_IN goes from 15 to 91. The same lead comes off SWO, SWCLK and SWDIO. A via that is not on the part, and farther than 4 mm from the pin, is still scored.
+
 ## [0.1.110] - 2026-11-30
 
 From Balazs, on 0.1.109, Run folder `/Users/rbhun/Downloads`. Before every result the client asked about four times: `"_Users_rbhun_Downloads_returnpath-log.txt" already exists. Do you want to replace it?`

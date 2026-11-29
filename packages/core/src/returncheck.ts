@@ -596,7 +596,12 @@ function closureVia(board: Board, driver: string, signalAt: Pt): Pt | undefined 
   return scored[0]?.at;
 }
 
-/** The signal pad the closure via belongs to, when no driver was named. Far vias are left alone. */
+/**
+ * The signal pad the closure via belongs to, when no driver was named.
+ * A via on this part's ground pad is the closure even when the signal pin is across the
+ * package, farther than 4 mm. The lead between them is the loop closing. A via that is not
+ * on that part, and farther than 4 mm from every signal pad, is left alone.
+ */
 function pinNearClosure(board: Board, net: string, at: Pt | undefined): Pt | undefined {
   if (!at) return undefined;
   let best: Pt | undefined;
@@ -609,7 +614,17 @@ function pinNearClosure(board: Board, net: string, at: Pt | undefined): Pt | und
       best = p.at;
     }
   }
-  return best && d <= 4 ? best : undefined;
+  if (best && d <= 4) return best;
+  let onPart: { at: Pt; d: number } | undefined;
+  for (const gnd of board.pads) {
+    if (!gnd.componentId || !gnd.net || !isGroundNet(gnd.net) || !viaOnPad(at, gnd)) continue;
+    for (const p of board.pads) {
+      if (p.componentId !== gnd.componentId || !p.net || !sameNet(p.net, net)) continue;
+      const dd = dist(p.at, at);
+      if (!onPart || dd < onPart.d) onPart = { at: p.at, d: dd };
+    }
+  }
+  return onPart?.at;
 }
 
 function hopsOf(board: Board, net: string, transitions: ReturnVia[], samples: Sample[], h: number, pinAt: Pt | undefined, closureAt: Pt | undefined, findings: Analysis['findings']): CheckHop[] {

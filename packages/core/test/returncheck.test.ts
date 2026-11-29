@@ -314,6 +314,29 @@ test('the closure lead is not an extra loop when the net has no named driver', (
   assert.ok(flagged.terms.some((t) => t.coef > 0 && /leaves the trace/.test(t.text)), flagged.terms.map((t) => `${t.coef} ${t.text}`).join('; '));
 });
 
+test('the closure lead across a package is not an extra loop when no driver is named', () => {
+  const forward: Path = [{ x: 0, y: 0 }, { x: 40, y: 0 }];
+  const ret: Path = [{ x: 0, y: -8 }, { x: 0, y: 0 }, { x: 40, y: 0 }];
+  const { board, analysis } = bare(forward, ret, 0.21);
+  analysis.returnPath.closureAt = { x: 0, y: -8 };
+  board.components = [{ id: 'u12', designator: 'U12', at: { x: 0, y: 0 }, rotation: 0, layer: TOP, padIds: ['s', 'g'] }];
+  board.pads = [
+    { id: 's', net: 'SIG', layer: TOP, number: '7', at: { x: 0, y: 0 }, shape: [rect(0, 0, 0.4, 0.6)], holeDiameter: 0, componentId: 'u12', pinName: 'PC12' },
+    { id: 'g', net: 'GND', layer: TOP, number: '8', at: { x: 0, y: -8 }, shape: [rect(0, -8, 0.6, 0.8)], holeDiameter: 0, componentId: 'u12', pinName: 'GND' },
+  ];
+  board.vias = [{ id: 'gv', net: 'GND', at: { x: 0, y: -8 }, drill: 0.3, diameter: 0.6, stitching: true }];
+  const check = checkReturn(board, analysis, { edge: 'normal', drive: 'push-pull' });
+  assert.ok(!check.terms.some((t) => /detour|leaves the trace/.test(t.text)), check.terms.map((t) => t.text).join('; '));
+  assert.ok(check.score >= 90, `score ${check.score}`);
+  // The same via, with no ground pad of this part under it, is still a detour.
+  const stray = bare(forward, ret, 0.21);
+  stray.analysis.returnPath.closureAt = { x: 0, y: -8 };
+  stray.board.components = [{ id: 'u12', designator: 'U12', at: { x: 0, y: 0 }, rotation: 0, layer: TOP, padIds: ['s'] }];
+  stray.board.pads = [{ id: 's', net: 'SIG', layer: TOP, number: '7', at: { x: 0, y: 0 }, shape: [rect(0, 0, 0.4, 0.6)], holeDiameter: 0, componentId: 'u12', pinName: 'PC12' }];
+  const far = checkReturn(stray.board, stray.analysis, { edge: 'normal', drive: 'push-pull' });
+  assert.ok(far.terms.some((t) => t.coef > 0 && /leaves the trace|detour/.test(t.text)), far.terms.map((t) => t.text).join('; '));
+});
+
 test('a return that follows the trace is not a detour around the neighbour', () => {
   const forward: Path = [{ x: 0, y: 0 }, { x: 40, y: 0 }];
   // The trace jogs, and the return stays with it, 0.3 mm off, for a few millimetres.
@@ -458,6 +481,14 @@ test('saved dongle: OSC_IN, OSC_OUT and BCLK keep the scored return', { skip: !S
     const bclk = checkReturn(board, analyzeNet(board, 'BCLK'), { edge: 'fast', drive: 'push-pull' });
     assert.equal(bclk.score, 100, file);
     assert.equal(bclk.excursions.length, 0, file);
+
+    if (file.endsWith('.epro2')) {
+      // No named driver. The solve still starts at U12's ground via, 6 mm from the pin.
+      // That lead is the closure, not a 22 mm² detour around RAD_BCLK.
+      const pcm = checkReturn(board, analyzeNet(board, 'RAD_PCM_IN'), { edge: 'normal', drive: 'push-pull' });
+      assert.equal(pcm.score, 91, file);
+      assert.ok(!pcm.terms.some((t) => /RAD_BCLK/.test(t.text)), pcm.terms.map((t) => t.text).join('; '));
+    }
   }
 });
 
