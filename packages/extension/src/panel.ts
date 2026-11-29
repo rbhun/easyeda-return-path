@@ -16,6 +16,7 @@ import extensionConfig from '../extension.json' with { type: 'json' };
 import { adoptOverlay, clearOverlay, forgetOverlay, leftoverOverlay, overlayGroups, overlayNet, overlayState, restyleOverlay, zoomTo, type MarkerGroup } from './overlay';
 import { after, log, toast } from './runner';
 import { currentStyle, DEFAULT_STYLE, INNER_CYCLE, PALETTE, ROLE_LABELS, ROLE_USE, ROLES, saveStyle, setSharedStyle, type Role, type RoleStyle } from './style';
+import { installEditorKeys, setPanelEscapeGrab } from './editor-keys';
 import { t } from './i18n';
 
 export const PANEL_ID = 'returnPathPanel';
@@ -206,6 +207,7 @@ export function panelReady(): Promise<void> {
 /** Listens for panel commands and shared state; safe to call more than once. A failure is logged as an error, never thrown. */
 export function initPanel(h: PanelHost): void {
 	host = h;
+	installEditorKeys();
 	try {
 		startPanel();
 	}
@@ -233,6 +235,7 @@ export function disposePanel(): void {
 	}
 	panelTasks = [];
 	subscribed = undefined;
+	setPanelEscapeGrab(false);
 }
 
 function startPanel(): void {
@@ -581,6 +584,7 @@ export async function openPanel(): Promise<boolean> {
 	if (await panelIsOpen()) {
 		// The instance that opened it may be gone; this one answers the page from now on.
 		share({ panelOwner: me });
+		setPanelEscapeGrab(true);
 		await eda.sys_IFrame.showIFrame(PANEL_ID);
 		publishState();
 		return true;
@@ -588,21 +592,28 @@ export async function openPanel(): Promise<boolean> {
 	share({ pageConnected: false, panelOwner: me });
 	let opened: unknown;
 	try {
+		setPanelEscapeGrab(true);
 		opened = await eda.sys_IFrame.openIFrame(PANEL_HTML, 420, 780, PANEL_ID, {
 			title: t('Return Path'),
 			minimizeButton: true,
 			maximizeButton: false,
 			grayscaleMask: false,
 			buttonCallbackFn: (button) => {
-				if (button === 'close')
+				if (button === 'close') {
 					share({ closedByUser: true, pageConnected: false });
+					// The dialog's key grab survives the close for one more Escape. Put focus on the board now.
+					setPanelEscapeGrab(false);
+				}
 			},
 		});
 	}
 	catch (e) {
+		setPanelEscapeGrab(false);
 		log(`panel: openIFrame failed (${e instanceof Error ? e.message : String(e)})`, 'warn');
 		return false;
 	}
+	if (opened === false)
+		setPanelEscapeGrab(false);
 	log(`panel: openIFrame returned ${JSON.stringify(opened)}`, opened === false ? 'warn' : 'info');
 	return opened !== false;
 }

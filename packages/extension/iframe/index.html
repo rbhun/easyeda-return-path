@@ -199,6 +199,23 @@
 		<script>
 			(function () {
 				var api = window.eda || (window.parent && window.parent.eda);
+				// The panel is a dialog, so a key pressed here never reaches the board. Escape is handed
+				// back (unless a text field has it, where it just leaves the field). The panel stays open.
+				document.addEventListener('keydown', function (e) {
+					if (e.key !== 'Escape') return;
+					var el = e.target;
+					var tag = el && el.tagName;
+					if (tag === 'SELECT') return;
+					if (tag === 'INPUT' || tag === 'TEXTAREA' || (el && el.isContentEditable)) {
+						if (el.blur) el.blur();
+						return;
+					}
+					e.preventDefault();
+					e.stopPropagation();
+					var parent = window.parent;
+					if (parent && typeof parent.__returnpathDeliverEscape === 'function')
+						parent.__returnpathDeliverEscape();
+				}, true);
 				var COMMAND = 'returnpath.panel.command';
 				var STATE = 'returnpath.panel.state';
 				var MAILBOX = 'returnpath.panel.mailbox';
