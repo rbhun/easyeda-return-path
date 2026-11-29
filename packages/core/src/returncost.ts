@@ -21,6 +21,8 @@ const MIL = 0.0254;
 export const DEFAULT_GRID_MM = 3 * MIL;
 export const DEFAULT_HEIGHT_MM = 63 * MIL;
 export const DEFAULT_EPS = 0.02;
+/** How far from the driver pin a plane still counts as the reference under it. */
+const PLANE_REACH_MM = 4;
 
 export interface ReturnCostOptions {
   /** Raster pitch, mm. */
@@ -277,10 +279,10 @@ function pickClosure(
     }
   const topDist = top && topSeed.some((s) => s) ? copperDistance(topSeed, top.copper, g) : null;
   const refSeed = new Uint8Array(N);
-  const pinC = nearestCell(g, ref.copper, signalAt, 2);
+  const pinC = nearestCell(g, ref.copper, signalAt, PLANE_REACH_MM);
   if (pinC >= 0) refSeed[pinC] = 1;
   const refDist = pinC >= 0 ? copperDistance(refSeed, ref.copper, g) : null;
-  const scored: { at: Pt; cost: number; cell: number; topC: number }[] = [];
+  const scored: { at: Pt; cost: number; cell: number; topC: number; joined: boolean }[] = [];
   for (const v of vias) {
     const touched = pads.some((p) => p.net === v.net && viaInPad(v.at, p));
     let topMm = touched ? 0 : Infinity;
@@ -292,24 +294,31 @@ function pickClosure(
         topC = c;
       }
     }
-    if (!Number.isFinite(topMm) || !refDist) continue;
+    if (!Number.isFinite(topMm)) continue;
     const refC = nearestCell(g, ref.copper, v.at, Math.max(v.diameter / 2, g.cell * 2) + g.cell);
-    if (refC < 0 || !Number.isFinite(refDist[refC])) continue;
-    scored.push({ at: v.at, cost: refDist[refC] + topMm, cell: refC, topC });
+    if (refC < 0) continue;
+    // The pin can sit on a different island than the via (a scrap of ground next to one pin,
+    // the plane under the next pin). A via on this reference copper that the pad already
+    // reaches is still the closure; it must not lose to "no ground via".
+    const joined = !!refDist && Number.isFinite(refDist[refC]);
+    const refMm = joined ? refDist![refC] : dist(signalAt, v.at);
+    scored.push({ at: v.at, cost: refMm + topMm, cell: refC, topC, joined });
   }
-  scored.sort((a, b) => a.cost - b.cost || a.at.x - b.at.x || a.at.y - b.at.y);
-  if (!scored.length) return none;
-  const best = scored[0].cost;
-  const kept = scored.filter((s) => s.cost <= best * 1.5 + 1e-9);
+  const joined = scored.filter((s) => s.joined);
+  const pool = joined.length ? joined : scored;
+  pool.sort((a, b) => a.cost - b.cost || a.at.x - b.at.x || a.at.y - b.at.y);
+  if (!pool.length) return none;
+  const best = pool[0].cost;
+  const kept = joined.length ? pool.filter((s) => s.cost <= best * 1.5 + 1e-9) : [pool[0]];
   let topPath: Path = [];
-  if (top && topSeed.some((s) => s) && scored[0].topC >= 0) {
-    topPath = traceToSeed(topSeed, top.copper, g, scored[0].topC);
-    const home = pads.filter((p) => p.net && padNets.has(p.net)).sort((a, b) => dist(a.at, scored[0].at) - dist(b.at, scored[0].at))[0];
+  if (top && topSeed.some((s) => s) && pool[0].topC >= 0) {
+    topPath = traceToSeed(topSeed, top.copper, g, pool[0].topC);
+    const home = pads.filter((p) => p.net && padNets.has(p.net)).sort((a, b) => dist(a.at, pool[0].at) - dist(b.at, pool[0].at))[0];
     if (home && (!topPath.length || dist(topPath[0], home.at) > 0.15)) topPath.unshift(home.at);
   }
   return {
     nodes: kept.map((s) => nodeOf(refLi, s.cell)),
-    at: scored[0].at,
+    at: pool[0].at,
     top: topPath,
     topLayer: top?.id ?? ref.id,
   };
@@ -838,18 +847,27 @@ export function* solveReturnCost(board: Board, signal: string, ref: Map<number, 
   const pinLayer = driverPad && driverPad.layer !== MULTI_LAYER ? driverPad.layer : signalLayer;
   const pinZ = board.stackup.copper.find((l) => l.id === pinLayer)?.z ?? sigZ;
   const pinAt = driverPad?.at ?? tracks[0].a;
-  // The reference under the driver pin: the closest copper that is actually there. A ground
-  // pad on the signal layer does not count unless it reaches the pin.
-  let refLi = 0;
+  // The reference is a plane on another layer, not the ground pad on the pin's own layer.
+  // A scrap of top ground next to one pin used to become the reference (it is closer in z),
+  // and the via the neighbouring pin closes through was then unreachable.
+  const planeReach = PLANE_REACH_MM;
+  const padReach = 1.5;
+  let refLi = -1;
   let refDz = Infinity;
-  for (let li = 0; li < layers.length; li++) {
-    if (nearestCell(g, layers[li].copper, pinAt, 1.5) < 0) continue;
-    const dz = Math.abs(layers[li].z - pinZ);
-    if (dz < refDz) {
-      refDz = dz;
-      refLi = li;
+  const takeRef = (allowPinLayer: boolean, reach: number) => {
+    for (let li = 0; li < layers.length; li++) {
+      if (!allowPinLayer && layers[li].id === pinLayer) continue;
+      if (nearestCell(g, layers[li].copper, pinAt, reach) < 0) continue;
+      const dz = Math.abs(layers[li].z - pinZ);
+      if (refLi < 0 || dz < refDz) {
+        refDz = dz;
+        refLi = li;
+      }
     }
-  }
+  };
+  takeRef(false, planeReach);
+  if (refLi < 0) takeRef(true, padReach);
+  if (refLi < 0) refLi = 0;
   const topId = driverPad && driverPad.layer !== MULTI_LAYER ? driverPad.layer : signalLayer;
   const topLi = layers.findIndex((l) => l.id === topId);
   // Closure vias: every ground via that reaches the reference and touches a driver ground pad

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { analyzeNet, difference, dist, distPointSeg, pointInPaths, rect, strokePath, type Board, type Pad, type Path, type Pt, type Track } from '../src/index.js';
+import { analyzeNet, checkReturn, difference, dist, distPointSeg, pointInPaths, rect, strokePath, type Board, type Pad, type Path, type Pt, type Track } from '../src/index.js';
 import { collapseTightHairpins, HAIRPIN_SPAN_MM } from '../src/returncost.js';
 
 // Two-layer, h = 1.6 mm. The return is the least loop area, so it follows the trace instead of
@@ -227,6 +227,57 @@ test('the closure starts at the nearer ground via, not a far pad', () => {
   const start = an.returnPath.traces[0]?.pts[0];
   assert.ok(start && dist(start, { x: 1, y: 8 }) < dist(start, { x: 2, y: 18 }), `started at (${start?.x}, ${start?.y})`);
   assert.ok(an.returnPath.closureAt && dist(an.returnPath.closureAt, { x: 1, y: 8 }) < 1, 'the near via is the closure');
+});
+
+test('a pin next to a top ground scrap closes through the same via as the pin beside it', () => {
+  const IN = 15;
+  const span = [rect(16, 10, 40, 20)];
+  const at = (id: string, net: string, p: Pt, comp: string, pin: string, num: string): Pad => ({
+    id, net, layer: TOP, number: num, at: p, shape: [rect(p.x, p.y, 0.8, 0.8)], holeDiameter: 0, componentId: comp, pinName: pin,
+  });
+  const viaAt = { x: 3.2, y: 14 };
+  const b: Board = {
+    outline: [rect(16, 10, 44, 24)],
+    stackup: {
+      copper: [
+        { id: TOP, name: 'Top', index: 0, z: 0, thicknessMm: 0.035 },
+        { id: IN, name: 'Inner1', index: 1, z: 0.2, thicknessMm: 0.017 },
+        { id: BOT, name: 'Bottom', index: 2, z: 1.6, thicknessMm: 0.035 },
+      ],
+      dielectrics: [{ name: 'pp', thicknessMm: 0.2 }, { name: 'core', thicknessMm: 1.4 }],
+    },
+    nets: ['MOSI', 'MISO', 'GND'],
+    tracks: [
+      { id: 'tm', net: 'MOSI', layer: TOP, a: { x: 2, y: 10 }, b: { x: 28, y: 10 }, width: 0.2 },
+      { id: 'ti', net: 'MISO', layer: TOP, a: { x: 2, y: 7 }, b: { x: 28, y: 7 }, width: 0.2 },
+      { id: 'tg', net: 'GND', layer: TOP, a: { x: 2, y: 14 }, b: viaAt, width: 0.25 },
+    ],
+    vias: [{ id: 'gv', net: 'GND', at: viaAt, drill: 0.3, diameter: 0.6, stitching: true }],
+    pads: [
+      at('mosi', 'MOSI', { x: 2, y: 10 }, 'u1', 'MOSI', '1'),
+      at('miso', 'MISO', { x: 2, y: 7 }, 'u1', 'MISO', '2'),
+      at('g1', 'GND', { x: 2, y: 14 }, 'u1', 'GND', '3'),
+      at('fm', 'MOSI', { x: 28, y: 10 }, 'u2', 'MOSI', '1'),
+      at('fi', 'MISO', { x: 28, y: 7 }, 'u2', 'MISO', '1'),
+    ],
+    components: [
+      { id: 'u1', designator: 'U1', at: { x: 2, y: 10 }, rotation: 0, layer: TOP, padIds: ['mosi', 'miso', 'g1'] },
+      { id: 'u2', designator: 'U2', at: { x: 28, y: 10 }, rotation: 0, layer: TOP, padIds: ['fm', 'fi'] },
+    ],
+    pours: [
+      { id: 'plane', net: 'GND', layer: IN, name: 'Inner', priority: 1, outline: span, poured: span },
+      { id: 'scrap', net: 'GND', layer: TOP, name: 'Scrap', priority: 1, outline: [rect(3.4, 10.6, 1.0, 0.8)], poured: [rect(3.4, 10.6, 1.0, 0.8)] },
+    ],
+    keepouts: [],
+    warnings: [],
+  };
+  const miso = analyzeNet(b, 'MISO', { drivers: ['U1'] });
+  const mosi = analyzeNet(b, 'MOSI', { drivers: ['U1'] });
+  assert.ok(miso.returnPath.closureAt && dist(miso.returnPath.closureAt, viaAt) < 0.5, 'MISO closes through the via');
+  assert.ok(mosi.returnPath.closureAt && dist(mosi.returnPath.closureAt, viaAt) < 0.5, 'MOSI closes through the same via');
+  const scored = checkReturn(b, mosi, { driver: 'U1', edge: 'normal', drive: 'push-pull' });
+  assert.ok(!scored.closures.some((c) => /no ground via/.test(c.text)), JSON.stringify(scored.closures));
+  assert.ok(scored.score >= 90, `MOSI score ${scored.score}`);
 });
 
 test('an outline that misses the trace still draws the return', () => {
