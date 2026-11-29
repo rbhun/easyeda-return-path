@@ -352,9 +352,9 @@ test('one covered via center does not mark an aligned fill misplaced', () => {
       fill = difference(fill, [circle(at, 0.35)]);
   }
   const fit = assessPourFillAlignment(outline, [], fill, 2, 'GND', vias, []);
-  assert.equal(fit.shortedObstacles, 1, fit.reason);
+  assert.equal(fit.shortedObstacles, 1, fit.reason ?? '');
   assert.ok(fit.totalOtherObstacles >= 200, `centers ${fit.totalOtherObstacles}`);
-  assert.equal(fit.misplaced, false, fit.reason);
+  assert.equal(fit.misplaced, false, fit.reason ?? '');
 });
 
 test('a shifted fill that covers many other-net centers is misplaced', () => {
@@ -366,7 +366,7 @@ test('a shifted fill that covers many other-net centers is misplaced', () => {
     vias.push({ id: `v${i}`, net: 'SIG', at: { x: 12 + (i % 10) * 7, y: 16 + Math.floor(i / 10) * 12 }, drill: 0.2, diameter: 0.45, stitching: false });
   const fit = assessPourFillAlignment(outline, [], fill, 2, 'GND', vias, []);
   assert.ok((fit.shortedObstacles ?? 0) >= 4, `shorted ${fit.shortedObstacles}`);
-  assert.equal(fit.misplaced, true, fit.reason);
+  assert.equal(fit.misplaced, true, fit.reason ?? '');
   assert.match(fit.reason ?? '', /antipads/);
 });
 
