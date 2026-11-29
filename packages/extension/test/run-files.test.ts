@@ -335,20 +335,83 @@ test('a new file is written without the overwrite flag, into the chosen folder',
 	assert.equal(mock.toasts.filter(t => /were not written/.test(t)).length, 0);
 });
 
-test('a folder the file system refuses is written through the download save at that path', async () => {
+/** The desktop client's own filesystem, writing into `files` instead of the disk. */
+function useDesktopFs(files: Map<string, string>) {
+	const g = globalThis as { process: { versions: { electron?: string } }; require?: (id: string) => unknown };
+	const prev = g.process.versions.electron;
+	const prevRequire = g.require;
+	g.process.versions.electron = 'test';
+	g.require = (id: string) => {
+		if (id === 'fs' || id === 'node:fs') {
+			return {
+				promises: {
+					mkdir: async () => {},
+					writeFile: async (p: string, data: Uint8Array) => {
+						files.set(p, new TextDecoder().decode(data));
+					},
+				},
+			};
+		}
+		if (id === 'path' || id === 'node:path') {
+			return {
+				join: (dir: string, name: string) => `${dir.replace(/[/\\]+$/, '')}/${name}`,
+				dirname: (p: string) => p.replace(/[/\\][^/\\]+$/, ''),
+			};
+		}
+		throw new Error(`unexpected module ${id}`);
+	};
+	return () => {
+		g.process.versions.electron = prev;
+		g.require = prevRequire;
+	};
+}
+
+test('a file the client will not overwrite is removed and written again, with no download save', async () => {
+	const dir = '/Users/rbhun/Downloads';
+	const storage = new Map<string, unknown>([['runFolder', dir]]);
+	const mock = install({ fileSystem: 'allowed', storage }, d => (d.kind === 'confirm' ? false : d.dflt));
+	const fs = mock.eda.sys_FileSystem as Fs;
+	fs.getEdaPath = async () => '';
+	const present = new Set<string>();
+	fs.saveFileToFileSystem = async (uri: string, data: Blob, name?: string, force?: boolean) => {
+		const key = name ? `${uri}${name}` : uri;
+		// Overwrite is refused, including when the flag is set. A missing file is written.
+		if (present.has(key) || force === true)
+			return false;
+		present.add(key);
+		mock.files.set(key, await data.text());
+		return true;
+	};
+	fs.deleteFileInFileSystem = async (uri: string) => present.delete(uri);
+	await ext.showReturnPath();
+	const [run] = runs(mock.files, dir);
+	assert.equal(run.results.command, 'HF check');
+	assert.match(mock.files.get(`${dir}/returnpath-log.txt`) ?? '', /run files written: /);
+	assert.equal(mock.downloads.length, 0, 'replacing the log does not go through the download save');
+	assert.equal(mock.toasts.filter(t => /were not written/.test(t)).length, 0);
+});
+
+test('a folder the file system refuses is written on disk at that path, and saveFile is not asked', async () => {
 	const dir = '/Users/rbhun/Downloads';
 	const storage = new Map<string, unknown>([['runFolder', dir]]);
 	const mock = install({ fileSystem: 'allowed', storage }, d => (d.kind === 'confirm' ? false : d.dflt));
 	const fs = mock.eda.sys_FileSystem as Fs;
 	fs.getEdaPath = async () => '';
 	fs.saveFileToFileSystem = async () => false;
-	await ext.showReturnPath();
-	const names = mock.downloads.map(d => d.name ?? '');
-	assert.ok(names.some(n => n.startsWith(`${dir}/return-path_`) && n.endsWith('.log')), names.join('\n'));
-	assert.ok(names.some(n => n.startsWith(`${dir}/return-path_`) && n.endsWith('.results.json')));
-	assert.ok(names.includes(`${dir}/returnpath-log.txt`));
+	fs.deleteFileInFileSystem = async () => false;
+	const stop = useDesktopFs(mock.files);
+	try {
+		await ext.showReturnPath();
+	}
+	finally {
+		stop();
+	}
+	const [run] = runs(mock.files, dir);
+	assert.equal(run.results.command, 'HF check');
+	assert.match(mock.files.get(`${dir}/returnpath-log.txt`) ?? '', /run files written: /);
+	assert.equal(mock.downloads.length, 0, 'the download save is what asks to replace the log');
 	assert.equal(mock.toasts.filter(t => /were not written/.test(t)).length, 0);
-	assert.equal(runs(mock.files, dir).length, 0);
+	assert.equal(mock.dialogs.filter(d => /already exists/.test(d.prompt)).length, 0);
 });
 
 test('a refused save is reported again on the next run, naming the file', async () => {
