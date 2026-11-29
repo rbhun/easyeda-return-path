@@ -219,7 +219,11 @@ export function* buildReturnPath(board: Board, net: string, chains: ChainResult[
 
   const drivers: DriverLoop[] = [];
   for (const d of opts.drivers ?? []) {
-    const refNet = endNets.get(d);
+    // The probe names the reference under the trace. When the trace does not land on the
+    // driver's pad, the part's own ground pin is that reference: the return was solved on ground.
+    const comp = board.components.find((c) => c.designator === d);
+    const ground = comp && board.pads.find((p) => p.componentId === comp.id && p.net && isGroundNet(p.net))?.net;
+    const refNet = endNets.get(d) ?? ground;
     if (!refNet) {
       findings.push({ severity: 'ok', kind: 'driver-loop', message: `${d} (driver): supply loop unknown`, at: chains[0]?.chain.pts[0] ?? { x: 0, y: 0 } });
       continue;

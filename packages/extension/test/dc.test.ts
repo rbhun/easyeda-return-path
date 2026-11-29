@@ -428,8 +428,8 @@ test('panel: opens without blocking, runs DC from a button, shows the result the
 	assert.equal(mock.infoDialogs.length, 0, 'no modal result dialog');
 	assert.match(mock.toasts.at(-1)!, /result is in the Return Path panel/);
 
-	const yellow = JSON.stringify({ r: 255, g: 255, b: 0, alpha: 255 });
-	const white = JSON.stringify({ r: 255, g: 255, b: 255, alpha: 255 });
+	const yellow = JSON.stringify({ r: 255, g: 255, b: 0, alpha: 1 });
+	const white = JSON.stringify({ r: 255, g: 255, b: 255, alpha: 1 });
 	const supplyCount = mock.markers.filter(m => JSON.stringify(m.color) === yellow).length;
 	mock.panelSend({ cmd: 'style', style: { forwardTop: { colour: 'white', width: 4 } } });
 	for (let i = 0; i < 40 && mock.markers.filter(m => JSON.stringify(m.color) === white).length < supplyCount; i++)

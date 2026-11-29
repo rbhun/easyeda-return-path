@@ -276,6 +276,44 @@ test('a via on the ground pin is not scored as far from the signal pin', () => {
   assert.ok(check.score >= 90, `score ${check.score}`);
 });
 
+test('a crystal with no ground pad closes on a ground via within 100 mil of the signal pad', () => {
+  const forward: Path = [{ x: 0, y: 0 }, { x: 16, y: 0 }];
+  const ret: Path = [{ x: 0, y: 0 }, { x: 16, y: 0 }];
+  const { board, analysis } = bare(forward, ret, 0.21);
+  board.components = [{ id: 'x1', designator: 'X1', at: { x: 0, y: 0 }, rotation: 0, layer: TOP, padIds: ['osc'] }];
+  // The pad copper ends at y = -4. A via 0.9 mm past that edge is inside the 100 mil allowance.
+  board.pads = [{ id: 'osc', net: 'SIG', layer: TOP, number: '2', at: { x: 0, y: 0 }, shape: [rect(0, 0, 6, 8)], holeDiameter: 0, componentId: 'x1', pinName: 'OSC2' }];
+  board.vias = [{ id: 'gv', net: 'GND', at: { x: 0, y: -4.9 }, drill: 0.3, diameter: 0.6, stitching: true }];
+  const check = checkReturn(board, analysis, { driver: 'X1', edge: 'fast', drive: 'push-pull' });
+  const gnd = check.closures.find((c) => c.kind === 'gnd');
+  assert.equal(gnd?.grade, 'ok', JSON.stringify(gnd));
+  assert.match(gnd?.text ?? '', /beside the pad/);
+  assert.ok(!check.terms.some((t) => /no ground via|add a GND via/.test(`${t.text} ${t.fix}`)));
+  assert.ok(check.score >= 90, `score ${check.score}`);
+  board.vias = [{ id: 'gv', net: 'GND', at: { x: 0, y: -12 }, drill: 0.3, diameter: 0.6, stitching: true }];
+  const far = checkReturn(board, analysis, { driver: 'X1', edge: 'fast', drive: 'push-pull' });
+  assert.match(far.closures.find((c) => c.kind === 'gnd')?.text ?? '', /no ground via/);
+});
+
+test('the closure lead is not an extra loop when the net has no named driver', () => {
+  const forward: Path = [{ x: 0, y: 0 }, { x: 40, y: 0 }];
+  const ret: Path = [{ x: 0, y: -1.5 }, { x: 0, y: 0 }, { x: 40, y: 0 }];
+  const { board, analysis } = bare(forward, ret, 0.21);
+  analysis.returnPath.closureAt = { x: 0, y: -1.5 };
+  board.components = [{ id: 'u2', designator: 'U2', at: { x: 0, y: 0 }, rotation: 0, layer: TOP, padIds: ['s'] }];
+  board.pads = [{ id: 's', net: 'SIG', layer: TOP, number: '2', at: { x: 0, y: 0 }, shape: [rect(0, 0, 0.4, 0.6)], holeDiameter: 0, componentId: 'u2', pinName: 'BCLK' }];
+  const check = checkReturn(board, analysis, { edge: 'fast', drive: 'push-pull' });
+  assert.ok(!check.terms.some((t) => t.coef > 0), check.terms.map((t) => t.text).join('; '));
+  assert.ok(check.score >= 90, `score ${check.score}`);
+  const jog: Path = [{ x: 0, y: -1.5 }, { x: 0, y: 0 }, { x: 16, y: 0 }, { x: 18, y: 2 }, { x: 24, y: 2 }, { x: 26, y: 0 }, { x: 40, y: 0 }];
+  const mid = bare(forward, jog, 0.21);
+  mid.analysis.returnPath.closureAt = { x: 0, y: -1.5 };
+  mid.board.components = board.components;
+  mid.board.pads = board.pads;
+  const flagged = checkReturn(mid.board, mid.analysis, { edge: 'fast', drive: 'push-pull' });
+  assert.ok(flagged.terms.some((t) => t.coef > 0 && /leaves the trace/.test(t.text)), flagged.terms.map((t) => `${t.coef} ${t.text}`).join('; '));
+});
+
 test('a return that follows the trace is not a detour around the neighbour', () => {
   const forward: Path = [{ x: 0, y: 0 }, { x: 40, y: 0 }];
   // The trace jogs, and the return stays with it, 0.3 mm off, for a few millimetres.

@@ -57,7 +57,7 @@ test('menu action reads the board through the API and draws temporary markers', 
 	const colors = new Set(mock.markers.map(m => JSON.stringify(m.color)));
 	const expectedColors = [COLORS.gap, COLORS.hop, COLORS.signal, COLORS.signalOther, RETURN_COLORS.inner].map(c => JSON.stringify(c));
 	assert.deepEqual(colors, new Set(expectedColors), 'gap, hop, the signal and its return in one colour per copper layer each, all opaque; band edges are hidden by default');
-	assert.ok(mock.markers.every(m => (m.color as { alpha: number }).alpha === 255), 'alpha 255: opaque on a 0–1 (clipped) or a 0–255 scale');
+	assert.ok(mock.markers.every(m => (m.color as { alpha: number }).alpha === 1), 'alpha 1: opaque on the 0–1 alpha scale; 255 draws white');
 	assert.ok(mock.markers.every(m => ['r', 'g', 'b'].every(k => [0, 255].includes((m.color as Record<string, number>)[k]))), 'channels only 0 or 255: EasyEDA Pro 3.2 clips colours to a 0–1 scale');
 	const of = (c: object) => mock.markers.filter(m => JSON.stringify(m.color) === JSON.stringify(c));
 	assert.ok(of(RETURN_COLORS.inner).length && of(RETURN_COLORS.inner).every(m => m.width === 5), 'return path thick');

@@ -19,17 +19,17 @@ const DEFAULT_CIRCLE_RADIUS_MM = 0.8;
 const DEFAULT_LINE_WIDTH = 3;
 
 /**
- * Pure 0/255 RGB channels with alpha 255 render identically across EasyEDA Pro 3.2
- * (which clips RGB to 0..1) and EasyEDA Pro 4.x (which reads 0..255).
+ * RGB channels of only 0 or 255 read the same when the client clips RGB to 0..1 and when it
+ * reads 0..255. Alpha is 0..1: the documented call uses alpha 1, and 255 draws the line white.
  */
 const NAMED_COLORS: Record<string, RgbaColor> = {
-  red: { r: 255, g: 0, b: 0, alpha: 255 },
-  yellow: { r: 255, g: 255, b: 0, alpha: 255 },
-  green: { r: 0, g: 255, b: 0, alpha: 255 },
-  cyan: { r: 0, g: 255, b: 255, alpha: 255 },
-  blue: { r: 0, g: 0, b: 255, alpha: 255 },
-  magenta: { r: 255, g: 0, b: 255, alpha: 255 },
-  white: { r: 255, g: 255, b: 255, alpha: 255 },
+  red: { r: 255, g: 0, b: 0, alpha: 1 },
+  yellow: { r: 255, g: 255, b: 0, alpha: 1 },
+  green: { r: 0, g: 255, b: 0, alpha: 1 },
+  cyan: { r: 0, g: 255, b: 255, alpha: 1 },
+  blue: { r: 0, g: 0, b: 255, alpha: 1 },
+  magenta: { r: 255, g: 0, b: 255, alpha: 1 },
+  white: { r: 255, g: 255, b: 255, alpha: 1 },
 };
 
 const SEVERITY_COLORS: Record<FindingSeverity, RgbaColor> = {
@@ -50,7 +50,7 @@ export function parseMarkerColor(input: ShowFindingsRequest['color']): RgbaColor
     const hex = /^#?([0-9a-f]{6})$/i.exec(key);
     if (hex) {
       const v = parseInt(hex[1], 16);
-      return { r: (v >> 16) & 255, g: (v >> 8) & 255, b: v & 255, alpha: 255 };
+      return { r: (v >> 16) & 255, g: (v >> 8) & 255, b: v & 255, alpha: 1 };
     }
     throw new Error(`Unsupported marker color "${input}". Use a named color (${Object.keys(NAMED_COLORS).join(', ')}), #RRGGBB, or { r, g, b, alpha? }.`);
   }
@@ -58,11 +58,11 @@ export function parseMarkerColor(input: ShowFindingsRequest['color']): RgbaColor
     const r = Number(input.r);
     const g = Number(input.g);
     const b = Number(input.b);
-    const a = input.alpha === undefined ? 255 : Number(input.alpha);
+    const a = input.alpha === undefined ? 1 : Number(input.alpha);
     if (!Number.isFinite(r) || !Number.isFinite(g) || !Number.isFinite(b) || !Number.isFinite(a)) {
       throw new Error('Marker color object must have finite numeric r, g, b (and optional alpha).');
     }
-    const alpha = a > 0 && a <= 1 ? Math.round(a * 255) : clampByte(a);
+    const alpha = a > 1 ? clampByte(a) / 255 : Math.max(0, Math.min(1, a));
     return { r: clampByte(r), g: clampByte(g), b: clampByte(b), alpha };
   }
   return undefined;
