@@ -280,6 +280,43 @@ test('a pin next to a top ground scrap closes through the same via as the pin be
   assert.ok(scored.score >= 90, `MOSI score ${scored.score}`);
 });
 
+test('a ground via 100 mil outside a large pad closes the loop with no top track', () => {
+  const IN = 15;
+  const span = [rect(16, 10, 40, 24)];
+  const at = (id: string, net: string, p: Pt, pin: string, shape: Path[]): Pad => ({
+    id, net, layer: TOP, number: '1', at: p, shape, holeDiameter: 0, componentId: 'x1', pinName: pin,
+  });
+  // The pad copper ends at y = 12. The via is 100 mil (2.54 mm) past that edge, and nothing on top joins them.
+  const viaAt = { x: 4, y: 14.54 };
+  const b: Board = {
+    outline: [rect(16, 10, 44, 28)],
+    stackup: {
+      copper: [
+        { id: TOP, name: 'Top', index: 0, z: 0, thicknessMm: 0.035 },
+        { id: IN, name: 'Inner1', index: 1, z: 0.2, thicknessMm: 0.017 },
+        { id: BOT, name: 'Bottom', index: 2, z: 1.6, thicknessMm: 0.035 },
+      ],
+      dielectrics: [{ name: 'pp', thicknessMm: 0.2 }, { name: 'core', thicknessMm: 1.4 }],
+    },
+    nets: ['OSC_IN', 'GND'],
+    tracks: [{ id: 't', net: 'OSC_IN', layer: TOP, a: { x: 4, y: 8 }, b: { x: 28, y: 8 }, width: 0.2 }],
+    vias: [{ id: 'gv', net: 'GND', at: viaAt, drill: 0.3, diameter: 0.6, stitching: true }],
+    pads: [
+      at('osc', 'OSC_IN', { x: 4, y: 8 }, 'OSC', [rect(4, 8, 1.2, 1.6)]),
+      at('g', 'GND', { x: 4, y: 10 }, 'GND', [rect(4, 10, 6, 4)]),
+    ],
+    components: [{ id: 'x1', designator: 'X1', at: { x: 4, y: 9 }, rotation: 0, layer: TOP, padIds: ['osc', 'g'] }],
+    pours: [{ id: 'plane', net: 'GND', layer: IN, name: 'Inner', priority: 1, outline: span, poured: span }],
+    keepouts: [],
+    warnings: [],
+  };
+  const an = analyzeNet(b, 'OSC_IN', { drivers: ['X1'] });
+  assert.ok(an.returnPath.closureAt && dist(an.returnPath.closureAt, viaAt) < 0.5, `closure at (${an.returnPath.closureAt?.x}, ${an.returnPath.closureAt?.y})`);
+  const scored = checkReturn(b, an, { driver: 'X1', edge: 'fast', drive: 'push-pull' });
+  assert.ok(!scored.closures.some((c) => /no ground via/.test(c.text)), JSON.stringify(scored.closures));
+  assert.ok(scored.score >= 90, `score ${scored.score}`);
+});
+
 test('an outline that misses the trace still draws the return', () => {
   const tracks: Track[] = [{ id: 't', net: 'SIG', layer: TOP, a: { x: 2, y: 10 }, b: { x: 28, y: 10 }, width: 0.2 }];
   const b = board(tracks, pour, ends.map((p) => (p.id === 's1' ? { ...p, at: { x: 2, y: 10 } } : p.id === 's2' ? { ...p, at: { x: 28, y: 10 } } : p)));

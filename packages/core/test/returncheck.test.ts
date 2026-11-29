@@ -204,7 +204,7 @@ test('the decap is measured from the supply pin nearest the signal pin', () => {
   assert.equal(vdd!.grade, 'flag');
 });
 
-test('closure and decap between a quarter and a half of the trace are a note', () => {
+test('a via already on the ground pad is not a missing via, and the decap note stays', () => {
   const forward: Path = [{ x: 0, y: 0 }, { x: 10, y: 0 }];
   const ret: Path = [{ x: 0, y: -3 }, { x: 0, y: 0 }, { x: 10, y: 0 }];
   const { board, analysis } = bare(forward, ret, 0.2);
@@ -228,8 +228,67 @@ test('closure and decap between a quarter and a half of the trace are a note', (
   const check = checkReturn(board, analysis, { driver: 'U1', edge: 'normal', drive: 'push-pull' });
   const gnd = check.closures.find((c) => c.kind === 'gnd');
   const vdd = check.closures.find((c) => c.kind === 'vdd');
-  assert.equal(gnd?.grade, 'note', JSON.stringify(gnd));
+  // The via sits in the ground pad. The 3 mm is the signal pin to that pad, not a via to add.
+  assert.equal(gnd?.grade, 'ok', JSON.stringify(gnd));
+  assert.ok(!check.terms.some((t) => t.kind === 'closure' && /add a GND via/.test(t.fix)), 'no advice to add a via');
   assert.equal(vdd?.grade, 'note', JSON.stringify(vdd));
+});
+
+test('a ground via 100 mil outside a large pad is the closure', () => {
+  const forward: Path = [{ x: 0, y: 0 }, { x: 20, y: 0 }];
+  const ret: Path = [{ x: 0, y: 0 }, { x: 20, y: 0 }];
+  const { board, analysis } = bare(forward, ret, 0.2);
+  board.components = [{ id: 'x1', designator: 'X1', at: { x: 0, y: 0 }, rotation: 0, layer: TOP, padIds: ['s', 'g'] }];
+  const signal: Pad = {
+    id: 's', net: 'SIG', layer: TOP, number: '1', at: { x: 0, y: 0 }, shape: [rect(0, 0, 1.2, 1.6)], holeDiameter: 0, componentId: 'x1', pinName: 'OSC',
+  };
+  // 6 × 4 mm pad. Its near edge is 2 mm from the centre. The via is 100 mil past that edge.
+  const gnd: Pad = {
+    id: 'g', net: 'GND', layer: TOP, number: '2', at: { x: 0, y: -4 }, shape: [rect(0, -4, 6, 4)], holeDiameter: 0, componentId: 'x1', pinName: 'GND',
+  };
+  board.pads = [signal, gnd];
+  board.vias = [{ id: 'gv', net: 'GND', at: { x: 0, y: -8.54 }, drill: 0.3, diameter: 0.6, stitching: true }];
+  const check = checkReturn(board, analysis, { driver: 'X1', edge: 'fast', drive: 'push-pull' });
+  const closure = check.closures.find((c) => c.kind === 'gnd');
+  assert.ok(closure && !/no ground via/.test(closure.text), JSON.stringify(closure));
+  assert.equal(closure!.grade, 'ok');
+  assert.ok(check.score >= 90, `score ${check.score}`);
+});
+
+test('a via on the ground pin is not scored as far from the signal pin', () => {
+  const forward: Path = [{ x: 0, y: 0 }, { x: 16, y: 0 }];
+  const ret: Path = [{ x: 0, y: -5.9 }, { x: 0, y: 0 }, { x: 16, y: 0 }];
+  const { board, analysis } = bare(forward, ret, 0.2);
+  board.components = [{ id: 'u12', designator: 'U12', at: { x: 0, y: 0 }, rotation: 0, layer: TOP, padIds: ['s', 'g'] }];
+  const gnd: Pad = {
+    id: 'g', net: 'GND', layer: TOP, number: '8', at: { x: 0, y: -5.9 }, shape: [rect(0, -5.9, 0.8, 1.2)], holeDiameter: 0, componentId: 'u12', pinName: 'GND',
+  };
+  board.pads = [
+    { id: 's', net: 'SIG', layer: TOP, number: '7', at: { x: 0, y: 0 }, shape: [rect(0, 0, 0.4, 1.2)], holeDiameter: 0, componentId: 'u12', pinName: 'OSC' },
+    gnd,
+  ];
+  board.vias = [{ id: 'gv', net: 'GND', at: { x: 0, y: -5.9 }, drill: 0.3, diameter: 0.6, stitching: true }];
+  const check = checkReturn(board, analysis, { driver: 'U12', edge: 'fast', drive: 'push-pull' });
+  const closure = check.closures.find((c) => c.kind === 'gnd');
+  assert.equal(closure?.grade, 'ok', JSON.stringify(closure));
+  assert.match(closure?.text ?? '', /at the ground pad/);
+  assert.ok(!check.terms.some((t) => /add a GND via/.test(t.fix)));
+  assert.ok(check.score >= 90, `score ${check.score}`);
+});
+
+test('a return that follows the trace is not a detour around the neighbour', () => {
+  const forward: Path = [{ x: 0, y: 0 }, { x: 40, y: 0 }];
+  // The trace jogs, and the return stays with it, 0.3 mm off, for a few millimetres.
+  const ret: Path = [{ x: 0, y: 0 }, { x: 14, y: 0 }, { x: 16, y: 0.3 }, { x: 20, y: 0.3 }, { x: 22, y: 0 }, { x: 40, y: 0 }];
+  const { board, analysis } = bare(forward, ret, 0.15);
+  board.nets = ['SIG', 'GND', 'WCLK'];
+  board.tracks.push({ id: 'w', net: 'WCLK', layer: TOP, a: { x: 0, y: 0.55 }, b: { x: 40, y: 0.55 }, width: 0.15 });
+  board.components = [{ id: 'u2', designator: 'U2', at: { x: 18, y: 0 }, rotation: 0, layer: TOP, padIds: [] }];
+  const check = checkReturn(board, analysis, { edge: 'fast', drive: 'push-pull' });
+  assert.ok(check.excursions.every((e) => e.shallow), check.excursions.map((e) => `${e.grade} ${e.dA.toFixed(2)} ${e.blocker ?? ''}`).join('; '));
+  assert.ok(!check.terms.some((t) => t.coef > 0 && /WCLK|detour/.test(t.text)), check.terms.map((t) => t.text).join('; '));
+  assert.ok(check.score >= 90, `score ${check.score}`);
+  assert.ok(check.kept.some((t) => t.pts.some((p) => p.y > 0.2)), 'the following return stays drawn');
 });
 
 test('one via antipad under the trace is minor whatever its area', () => {

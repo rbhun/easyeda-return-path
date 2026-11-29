@@ -4,7 +4,7 @@ import { isGroundNet, looksLikePowerNet, returnPads } from './dc/rails.js';
 import { driverLoop } from './driver.js';
 import { add, dist, distPointSeg, distToPaths, lerp, mul, pointInPaths, sub } from './geom.js';
 import { sameNet } from './nets.js';
-import { DEFAULT_HEIGHT_MM } from './returncost.js';
+import { BESIDE_PAD_MM, DEFAULT_HEIGHT_MM } from './returncost.js';
 import type { Analysis, ChainResult } from './analyze.js';
 import type { Board, Pad, Path, Pt } from './types.js';
 import type { ReturnTrace, ReturnVia } from './returnpath.js';
@@ -55,6 +55,12 @@ export interface CheckExcursion {
   blocker?: string;
   /** The return only stepped around one via's antipad. Minor, and not part of the score. */
   antipad?: boolean;
+  /**
+   * The return stayed within 1 mm of the trace and the extra area is under 2.5 mm².
+   * That is the return following the trace, including a jog the trace itself makes.
+   * It is drawn, and it is not part of the score.
+   */
+  shallow?: boolean;
 }
 
 export interface CheckHop {
@@ -330,34 +336,43 @@ function nearPart(board: Board, at: Pt): string {
 }
 
 /**
- * A foreign trace the detour runs along, so the report can name what to move. A single crossing
- * is a nearer point but not the trace the return is going around, so a net that stays beside the
- * detour wins over the one closest point.
+ * True when `p` lies on the open segment from the forward trace to the return, not past the
+ * return. A neighbour that only runs beside the pair does not.
  */
-function blockerOf(board: Board, net: string, pts: Pt[]): string | undefined {
-  const stride = Math.max(1, Math.floor(pts.length / 80));
-  const acc = new Map<string, { best: number; along: number }>();
+function inGap(foot: Pt, ret: Pt, p: Pt): boolean {
+  const vx = ret.x - foot.x;
+  const vy = ret.y - foot.y;
+  const len2 = vx * vx + vy * vy;
+  if (len2 < 1e-8) return false;
+  const t = ((p.x - foot.x) * vx + (p.y - foot.y) * vy) / len2;
+  if (t < 0.15 || t > 1.02) return false;
+  const qx = foot.x + t * vx;
+  const qy = foot.y + t * vy;
+  return Math.hypot(p.x - qx, p.y - qy) < 0.15;
+}
+
+/**
+ * A foreign trace the return actually went around: it sits between the return and the forward
+ * trace for several samples. A trace that only runs beside the pair is not named.
+ */
+function blockerOf(board: Board, net: string, slice: Sample[]): string | undefined {
+  const stride = Math.max(1, Math.floor(slice.length / 80));
+  const acc = new Map<string, number>();
   for (const t of board.tracks) {
     if (!t.net || sameNet(t.net, net) || isGroundNet(t.net)) continue;
-    let row = acc.get(t.net);
-    for (let i = 0; i < pts.length; i += stride) {
-      const d = distPointSeg(pts[i], t.a, t.b);
-      if (d > 1.2 && row === undefined) continue;
-      if (!row) {
-        row = { best: Infinity, along: 0 };
-        acc.set(t.net, row);
-      }
-      if (d < row.best) row.best = d;
-      if (d < 0.5) row.along++;
+    let along = 0;
+    for (let i = 0; i < slice.length; i += stride) {
+      const s = slice[i];
+      const steps = 6;
+      let hit = false;
+      for (let k = 0; k <= steps && !hit; k++) hit = inGap(s.foot, s, lerp(t.a, t.b, k / steps));
+      if (hit) along++;
     }
+    if (along >= 3) acc.set(t.net, along);
   }
-  let beside: { net: string; along: number } | undefined;
-  let near: { net: string; d: number } | undefined;
-  for (const [name, row] of acc) {
-    if (row.best < 1.2 && (!near || row.best < near.d)) near = { net: name, d: row.best };
-    if (row.along >= 3 && (!beside || row.along > beside.along)) beside = { net: name, along: row.along };
-  }
-  return beside?.net ?? near?.net;
+  let best: { net: string; along: number } | undefined;
+  for (const [name, along] of acc) if (!best || along > best.along) best = { net: name, along };
+  return best?.net;
 }
 
 function heightOf(chains: ChainResult[]): number {
@@ -418,9 +433,14 @@ function measure(board: Board, net: string, chains: ChainResult[], traces: Retur
         const dA = areaOf(samples, i, j);
         const h2 = h * h;
         const antipad = singleViaAntipad(board, slice);
-        const grade: CheckExcursion['grade'] = antipad || dA < h2 ? 'minor' : dA < 9 * h2 ? 'note' : 'flag';
         let peak = slice[0];
         for (const p of slice) if (p.d > peak.d) peak = p;
+        const byHeight: CheckExcursion['grade'] = antipad || dA < h2 ? 'minor' : dA < 9 * h2 ? 'note' : 'flag';
+        // A thin dielectric turns a fraction of a millimetre into a flag, because the grade is
+        // the area against h². Staying within 1 mm, over less than 2.5 mm², is the return
+        // following the trace. It is not an extra loop.
+        const shallow = !antipad && byHeight !== 'minor' && peak.d < 1 && dA < 2.5;
+        const grade: CheckExcursion['grade'] = shallow ? 'minor' : byHeight;
         const layer = peak.layer;
         const returnPts = slice.map((p) => ({ x: p.x, y: p.y }));
         const forwardPts = slice.map((p) => p.foot);
@@ -434,7 +454,7 @@ function measure(board: Board, net: string, chains: ChainResult[], traces: Retur
           }
         }
         const n = { x: -peak.dir.y, y: peak.dir.x };
-        const tick: [Pt, Pt] | undefined = grade === 'minor'
+        const tick: [Pt, Pt] | undefined = grade === 'minor' && !shallow
           ? [add(peak.foot, mul(n, 0.35)), add(peak.foot, mul(n, -0.35))]
           : undefined;
         excursions.push({
@@ -446,8 +466,9 @@ function measure(board: Board, net: string, chains: ChainResult[], traces: Retur
           forwardPts,
           hatch,
           tick,
-          blocker: blockerOf(board, net, returnPts),
+          blocker: shallow ? undefined : blockerOf(board, net, slice),
           antipad,
+          shallow,
         });
       }
       else {
@@ -465,7 +486,7 @@ function onPath(pts: Path, p: Pt, tol: number): boolean {
 }
 
 function keptTraces(traces: ReturnTrace[], excursions: CheckExcursion[], errors: CheckError[], segs: Seg[], h: number): ReturnTrace[] {
-  const minors = excursions.filter((e) => e.grade === 'minor').map((e) => e.returnPts);
+  const minors = excursions.filter((e) => e.grade === 'minor' && !e.shallow).map((e) => e.returnPts);
   const bad = errors.map((e) => e.pts);
   const drop = (p: Pt) => {
     const d = nearestForward(p, segs).d;
@@ -527,15 +548,14 @@ function singleViaAntipad(board: Board, slice: Sample[]): boolean {
   return hits.length === 1 && dist(peak, hits[0]) <= 1.6;
 }
 
-function padReach(p: Pad): number {
-  let r = 0;
-  for (const ring of p.shape ?? []) for (const q of ring) r = Math.max(r, dist(p.at, q));
-  return r > 0 ? r + 0.25 : 1.2;
+/** Distance from the via to the pad copper. Zero when the via sits in the copper. */
+function gapPastPad(v: Pt, p: Pad): number {
+  if (p.shape?.length) return distToPaths(v, p.shape);
+  return dist(v, p.at);
 }
 
 function viaOnPad(v: Pt, p: Pad): boolean {
-  if (p.shape?.length && pointInPaths(v, p.shape)) return true;
-  return dist(v, p.at) <= padReach(p);
+  return gapPastPad(v, p) <= BESIDE_PAD_MM + 1e-6;
 }
 
 /**
@@ -556,8 +576,7 @@ function closureVia(board: Board, driver: string, signalAt: Pt): Pt | undefined 
       .filter((p) => p.net && sameNet(v.net, p.net) && viaOnPad(v.at, p))
       .sort((a, b) => dist(v.at, a.at) - dist(v.at, b.at))[0];
     if (!pad) continue;
-    const inside = !!pad.shape?.length && pointInPaths(v.at, pad.shape);
-    const top = inside ? 0 : Math.max(0, dist(v.at, pad.at) - Math.max(0, padReach(pad) - 0.25));
+    const top = gapPastPad(v.at, pad);
     scored.push({ at: v.at, cost: dist(signalAt, v.at) + top });
   }
   scored.sort((a, b) => a.cost - b.cost || a.at.x - b.at.x || a.at.y - b.at.y);
@@ -635,12 +654,19 @@ function closuresOf(board: Board, net: string, driver: string | undefined, sampl
     const here = samples.filter((s) => s.walk === atPin.walk);
     const atVia = nearestSample(here, via) ?? atPin;
     const length = Math.abs(atPin.s - atVia.s) + dist(atVia, via);
+    const own = board.pads.filter((p) => p.componentId === comp.id);
+    const grounds = [...new Set(own.map((p) => p.net).filter((n): n is string => !!n && isGroundNet(n)))];
+    const atPad = grounds.flatMap((g) => returnPads(own, g).pads).some((p) => viaOnPad(via, p));
+    // The via is already at the ground pad. The remaining length is the signal pin to that
+    // pad, which is the package, not a via that still needs placing.
     out.push({
       kind: 'gnd',
       at: via,
       length,
-      grade: loopGrade(length, netMm),
-      text: `${driver} ground via is ${length.toFixed(1)} mm from the pin`,
+      grade: atPad ? 'ok' : loopGrade(length, netMm),
+      text: atPad
+        ? `${driver} ground via is at the ground pad`
+        : `${driver} ground via is ${length.toFixed(1)} mm from the pin`,
     });
   }
   else if (driver) {
@@ -699,7 +725,7 @@ function termsOf(check: Omit<NetCheck, 'terms' | 'score' | 'status' | 'rW' | 'de
     const near = '';
     terms.push({
       kind: 'deviation',
-      coef: e.antipad || !(share > 0) ? 0 : e.dA / share,
+      coef: e.antipad || e.shallow || !(share > 0) ? 0 : e.dA / share,
       text: deviationText(e, near),
       fix: e.blocker ? `move ${e.blocker} or stitch GND across it` : 'stitch GND across the gap',
       at: e.at,
@@ -786,7 +812,7 @@ export function checkReturn(board: Board, analysis: Analysis, props: CheckProps)
   const hops = hopsOf(board, analysis.net, analysis.returnPath.transitions, built.samples, h, pinAt, closureAt, analysis.findings);
   const closures = closuresOf(board, analysis.net, props.driver, built.samples, length, supplyUnknown, closureAt);
   const kept = keptTraces(analysis.returnPath.traces, built.excursions, built.errors, segs, h);
-  const sumA = built.excursions.reduce((s, e) => s + (e.antipad ? 0 : e.dA), 0);
+  const sumA = built.excursions.reduce((s, e) => s + (e.antipad || e.shallow ? 0 : e.dA), 0);
   const r = length > 0 && h > 0 ? sumA / (length * h) : 0;
   const pin = props.pin;
   const partial = {
@@ -987,6 +1013,7 @@ function place(p: Pt): string {
 export function findingsOf(check: NetCheck): FindingLine[] {
   const out: FindingLine[] = [];
   for (const e of check.excursions) {
+    if (e.shallow) continue;
     out.push({
       type: e.grade === 'minor' ? 'minor' : 'excursion',
       at: e.at,
