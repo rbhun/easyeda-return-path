@@ -569,18 +569,47 @@ function closureVia(board: Board, driver: string, signalAt: Pt): Pt | undefined 
   const own = board.pads.filter((p) => p.componentId === comp.id);
   const grounds = [...new Set(own.map((p) => p.net).filter((n): n is string => !!n && isGroundNet(n)))];
   const pads = grounds.flatMap((g) => returnPads(own, g).pads);
-  if (!pads.length) return undefined;
   const scored: { at: Pt; cost: number }[] = [];
-  for (const v of board.vias) {
-    const pad = pads
-      .filter((p) => p.net && sameNet(v.net, p.net) && viaOnPad(v.at, p))
-      .sort((a, b) => dist(v.at, a.at) - dist(v.at, b.at))[0];
-    if (!pad) continue;
-    const top = gapPastPad(v.at, pad);
-    scored.push({ at: v.at, cost: dist(signalAt, v.at) + top });
+  if (pads.length) {
+    for (const v of board.vias) {
+      const pad = pads
+        .filter((p) => p.net && sameNet(v.net, p.net) && viaOnPad(v.at, p))
+        .sort((a, b) => dist(v.at, a.at) - dist(v.at, b.at))[0];
+      if (!pad) continue;
+      const top = gapPastPad(v.at, pad);
+      scored.push({ at: v.at, cost: dist(signalAt, v.at) + top });
+    }
+  }
+  else {
+    // A crystal has no ground pin. The stitching vias sit in the pour, within 100 mil of the
+    // large signal pad, and that is as close as they can be.
+    const signal = [...own].sort((a, b) => dist(a.at, signalAt) - dist(b.at, signalAt))[0];
+    if (!signal) return undefined;
+    for (const v of board.vias) {
+      if (!v.net || !isGroundNet(v.net)) continue;
+      const gap = gapPastPad(v.at, signal);
+      if (gap > BESIDE_PAD_MM + 1e-6) continue;
+      scored.push({ at: v.at, cost: dist(signalAt, v.at) + gap });
+    }
   }
   scored.sort((a, b) => a.cost - b.cost || a.at.x - b.at.x || a.at.y - b.at.y);
   return scored[0]?.at;
+}
+
+/** The signal pad the closure via belongs to, when no driver was named. Far vias are left alone. */
+function pinNearClosure(board: Board, net: string, at: Pt | undefined): Pt | undefined {
+  if (!at) return undefined;
+  let best: Pt | undefined;
+  let d = Infinity;
+  for (const p of board.pads) {
+    if (!p.componentId || !p.net || !sameNet(p.net, net)) continue;
+    const dd = dist(p.at, at);
+    if (dd < d) {
+      d = dd;
+      best = p.at;
+    }
+  }
+  return best && d <= 4 ? best : undefined;
 }
 
 function hopsOf(board: Board, net: string, transitions: ReturnVia[], samples: Sample[], h: number, pinAt: Pt | undefined, closureAt: Pt | undefined, findings: Analysis['findings']): CheckHop[] {
@@ -657,16 +686,20 @@ function closuresOf(board: Board, net: string, driver: string | undefined, sampl
     const own = board.pads.filter((p) => p.componentId === comp.id);
     const grounds = [...new Set(own.map((p) => p.net).filter((n): n is string => !!n && isGroundNet(n)))];
     const atPad = grounds.flatMap((g) => returnPads(own, g).pads).some((p) => viaOnPad(via, p));
-    // The via is already at the ground pad. The remaining length is the signal pin to that
-    // pad, which is the package, not a via that still needs placing.
+    const signalPad = [...own].sort((a, b) => dist(a.at, pin.at) - dist(b.at, pin.at))[0];
+    // No ground pin on the part (a crystal). A via within 100 mil of the signal pad is already
+    // as close as the pad allows, so the package spacing is not a missing via.
+    const beside = !atPad && grounds.length === 0 && !!signalPad && gapPastPad(via, signalPad) <= BESIDE_PAD_MM + 1e-6;
     out.push({
       kind: 'gnd',
       at: via,
       length,
-      grade: atPad ? 'ok' : loopGrade(length, netMm),
+      grade: atPad || beside ? 'ok' : loopGrade(length, netMm),
       text: atPad
         ? `${driver} ground via is at the ground pad`
-        : `${driver} ground via is ${length.toFixed(1)} mm from the pin`,
+        : beside
+          ? `${driver} ground via is beside the pad`
+          : `${driver} ground via is ${length.toFixed(1)} mm from the pin`,
     });
   }
   else if (driver) {
@@ -804,11 +837,14 @@ function driverPinAt(board: Board, net: string, driver: string | undefined): Pt 
 export function checkReturn(board: Board, analysis: Analysis, props: CheckProps): NetCheck {
   const h = heightOf(analysis.chains);
   const length = forwardLength(analysis.chains);
-  const pinAt = driverPinAt(board, analysis.net, props.driver);
+  const namedPin = driverPinAt(board, analysis.net, props.driver);
+  const closureAt = analysis.returnPath.closureAt ?? (namedPin && props.driver ? closureVia(board, props.driver, namedPin) : undefined);
+  // No named driver: the via the solver closed on still belongs to the signal pad beside it.
+  // The lead from that via up to the pin is the loop closing, not a detour along the trace.
+  const pinAt = namedPin ?? pinNearClosure(board, analysis.net, closureAt);
   const built = measure(board, analysis.net, analysis.chains, analysis.returnPath.traces, h, pinAt);
   const segs = forwardSegs(analysis.chains);
   const supplyUnknown = (analysis.findings ?? []).some((f) => f.kind === 'driver-loop' && f.message.includes('supply loop unknown'));
-  const closureAt = analysis.returnPath.closureAt ?? (pinAt && props.driver ? closureVia(board, props.driver, pinAt) : undefined);
   const hops = hopsOf(board, analysis.net, analysis.returnPath.transitions, built.samples, h, pinAt, closureAt, analysis.findings);
   const closures = closuresOf(board, analysis.net, props.driver, built.samples, length, supplyUnknown, closureAt);
   const kept = keptTraces(analysis.returnPath.traces, built.excursions, built.errors, segs, h);

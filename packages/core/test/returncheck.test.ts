@@ -276,6 +276,44 @@ test('a via on the ground pin is not scored as far from the signal pin', () => {
   assert.ok(check.score >= 90, `score ${check.score}`);
 });
 
+test('a crystal with no ground pad closes on a ground via within 100 mil of the signal pad', () => {
+  const forward: Path = [{ x: 0, y: 0 }, { x: 16, y: 0 }];
+  const ret: Path = [{ x: 0, y: 0 }, { x: 16, y: 0 }];
+  const { board, analysis } = bare(forward, ret, 0.21);
+  board.components = [{ id: 'x1', designator: 'X1', at: { x: 0, y: 0 }, rotation: 0, layer: TOP, padIds: ['osc'] }];
+  // The pad copper ends at y = -4. A via 0.9 mm past that edge is inside the 100 mil allowance.
+  board.pads = [{ id: 'osc', net: 'SIG', layer: TOP, number: '2', at: { x: 0, y: 0 }, shape: [rect(0, 0, 6, 8)], holeDiameter: 0, componentId: 'x1', pinName: 'OSC2' }];
+  board.vias = [{ id: 'gv', net: 'GND', at: { x: 0, y: -4.9 }, drill: 0.3, diameter: 0.6, stitching: true }];
+  const check = checkReturn(board, analysis, { driver: 'X1', edge: 'fast', drive: 'push-pull' });
+  const gnd = check.closures.find((c) => c.kind === 'gnd');
+  assert.equal(gnd?.grade, 'ok', JSON.stringify(gnd));
+  assert.match(gnd?.text ?? '', /beside the pad/);
+  assert.ok(!check.terms.some((t) => /no ground via|add a GND via/.test(`${t.text} ${t.fix}`)));
+  assert.ok(check.score >= 90, `score ${check.score}`);
+  board.vias = [{ id: 'gv', net: 'GND', at: { x: 0, y: -12 }, drill: 0.3, diameter: 0.6, stitching: true }];
+  const far = checkReturn(board, analysis, { driver: 'X1', edge: 'fast', drive: 'push-pull' });
+  assert.match(far.closures.find((c) => c.kind === 'gnd')?.text ?? '', /no ground via/);
+});
+
+test('the closure lead is not an extra loop when the net has no named driver', () => {
+  const forward: Path = [{ x: 0, y: 0 }, { x: 40, y: 0 }];
+  const ret: Path = [{ x: 0, y: -1.5 }, { x: 0, y: 0 }, { x: 40, y: 0 }];
+  const { board, analysis } = bare(forward, ret, 0.21);
+  analysis.returnPath.closureAt = { x: 0, y: -1.5 };
+  board.components = [{ id: 'u2', designator: 'U2', at: { x: 0, y: 0 }, rotation: 0, layer: TOP, padIds: ['s'] }];
+  board.pads = [{ id: 's', net: 'SIG', layer: TOP, number: '2', at: { x: 0, y: 0 }, shape: [rect(0, 0, 0.4, 0.6)], holeDiameter: 0, componentId: 'u2', pinName: 'BCLK' }];
+  const check = checkReturn(board, analysis, { edge: 'fast', drive: 'push-pull' });
+  assert.ok(!check.terms.some((t) => t.coef > 0), check.terms.map((t) => t.text).join('; '));
+  assert.ok(check.score >= 90, `score ${check.score}`);
+  const jog: Path = [{ x: 0, y: -1.5 }, { x: 0, y: 0 }, { x: 16, y: 0 }, { x: 18, y: 2 }, { x: 24, y: 2 }, { x: 26, y: 0 }, { x: 40, y: 0 }];
+  const mid = bare(forward, jog, 0.21);
+  mid.analysis.returnPath.closureAt = { x: 0, y: -1.5 };
+  mid.board.components = board.components;
+  mid.board.pads = board.pads;
+  const flagged = checkReturn(mid.board, mid.analysis, { edge: 'fast', drive: 'push-pull' });
+  assert.ok(flagged.terms.some((t) => t.coef > 0 && /leaves the trace/.test(t.text)), flagged.terms.map((t) => `${t.coef} ${t.text}`).join('; '));
+});
+
 test('a return that follows the trace is not a detour around the neighbour', () => {
   const forward: Path = [{ x: 0, y: 0 }, { x: 40, y: 0 }];
   // The trace jogs, and the return stays with it, 0.3 mm off, for a few millimetres.
@@ -382,6 +420,45 @@ test('dongle CS and RAD_RX match the check', { skip: !existsSync(DONGLE) }, asyn
   const gnd = rx.closures.find((c) => c.kind === 'gnd');
   assert.ok(gnd && rx.driver === 'U16', JSON.stringify(gnd));
 	assert.ok(!/U12/.test(gnd!.text));
+});
+
+const SAVED = [
+  '/cursor/stores/bc-01a2143d-9758-74db-861f-6707c9e39ded/internal/boards/PCB1.epro',
+  '/cursor/stores/bc-01a2143d-9758-74db-861f-6707c9e39ded/internal/boards/R-Com_dongle_2026-11-28-23-24.epro2',
+];
+
+test('saved dongle: OSC_IN, OSC_OUT and BCLK keep the scored return', { skip: !SAVED.some((f) => existsSync(f)) }, async () => {
+  const { loadBoard } = await import('../../cli/src/easyeda/load.js');
+  const present = SAVED.filter((f) => existsSync(f));
+  assert.ok(present.length > 0);
+  for (const file of present) {
+    const board = loadBoard(file);
+    const x1 = board.components.find((c) => c.designator === 'X1');
+    if (file.endsWith('.epro2')) {
+      const pins = board.pads.filter((p) => p.componentId === x1?.id).map((p) => p.pinName).sort();
+      assert.deepEqual(pins, ['OSC1', 'OSC2'], `${file}: saved symbol pin names`);
+    }
+    const oscPad = board.pads.find((p) => p.componentId === x1?.id && p.net === 'OSC_IN');
+    assert.ok(oscPad && oscPad.shape[0]?.length === 4, `${file}: X1 OSC_IN pad`);
+    const xs = oscPad!.shape[0].map((p) => p.x);
+    const ys = oscPad!.shape[0].map((p) => p.y);
+    const w = Math.max(...xs) - Math.min(...xs);
+    const h = Math.max(...ys) - Math.min(...ys);
+    assert.ok(w > 1.5 && w < 2.5 && h > 5 && h < 6, `${file}: saved pad is ${w.toFixed(2)} x ${h.toFixed(2)} mm`);
+
+    const oscIn = checkReturn(board, analyzeNet(board, 'OSC_IN', { drivers: ['X1'] }), { driver: 'X1', edge: 'fast', drive: 'push-pull' });
+    assert.equal(oscIn.score, 100, file);
+    assert.equal(oscIn.closures.map((c) => c.text).join(' '), 'X1 ground via is beside the pad');
+
+    const oscOut = checkReturn(board, analyzeNet(board, 'OSC_OUT', { drivers: ['U12'] }), { driver: 'U12', edge: 'fast', drive: 'push-pull' });
+    assert.equal(oscOut.score, 77, file);
+    assert.ok(!oscOut.closures.some((c) => /supply loop unknown/.test(c.text)), file);
+    assert.match(oscOut.closures.map((c) => c.text).join(' '), /decap C75 is 4\.2 mm/);
+
+    const bclk = checkReturn(board, analyzeNet(board, 'BCLK'), { edge: 'fast', drive: 'push-pull' });
+    assert.equal(bclk.score, 100, file);
+    assert.equal(bclk.excursions.length, 0, file);
+  }
 });
 
 test('dropCheck removes that net and a choke that no longer joins two nets', () => {

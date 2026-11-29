@@ -317,6 +317,25 @@ test('a ground via 100 mil outside a large pad closes the loop with no top track
   assert.ok(scored.score >= 90, `score ${scored.score}`);
 });
 
+test('a driver the trace does not land on still gets its supply loop from its ground pin', () => {
+  const tracks: Track[] = [{ id: 't', net: 'SIG', layer: TOP, a: { x: 12, y: 10 }, b: { x: 28, y: 10 }, width: 0.2 }];
+  const pads = [
+    pad('s1', 'SIG', { x: 2, y: 10 }, 'u1', 'OSC_OUT', '6'),
+    pad('g1', 'GND', { x: 2, y: 8 }, 'u1', 'VSS', '15'),
+    pad('v1', '3V3', { x: 2, y: 12 }, 'u1', 'VDD', '1'),
+    pad('csg', 'GND', { x: 3, y: 8 }, 'c1', '1', '1'),
+    pad('csv', '3V3', { x: 3, y: 12 }, 'c1', '2', '2'),
+    pad('s2', 'SIG', { x: 28, y: 10 }, 'u2', 'OSC', '1'),
+  ];
+  const b = board(tracks, pour, pads);
+  b.components.push({ id: 'c1', designator: 'C1', at: { x: 3, y: 10 }, rotation: 0, layer: TOP, padIds: ['csg', 'csv'] });
+  b.nets = ['SIG', 'GND', '3V3'];
+  const an = analyzeNet(b, 'SIG', { drivers: ['U1'] });
+  const msg = an.findings.filter((f) => f.kind === 'driver-loop').map((f) => f.message);
+  assert.ok(!msg.some((m) => /supply loop unknown/.test(m)), msg.join('\n'));
+  assert.ok(msg.some((m) => /decap C1/.test(m)), msg.join('\n'));
+});
+
 test('an outline that misses the trace still draws the return', () => {
   const tracks: Track[] = [{ id: 't', net: 'SIG', layer: TOP, a: { x: 2, y: 10 }, b: { x: 28, y: 10 }, width: 0.2 }];
   const b = board(tracks, pour, ends.map((p) => (p.id === 's1' ? { ...p, at: { x: 2, y: 10 } } : p.id === 's2' ? { ...p, at: { x: 28, y: 10 } } : p)));
