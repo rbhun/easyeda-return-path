@@ -225,10 +225,13 @@ type SaveCall = (uri: string, data: Blob, name?: string, force?: boolean) => Pro
 
 /**
  * Writes one file into `dir`.
- * EasyEDA returns false when the file is already there and overwrite was not requested — the log is
- * rewritten every run, and a run file whose first save was slow is written again under the same name.
- * A full path that still comes back false (or throws "could not write") is tried as the folder plus
- * the file name, which is the other form the API accepts. Overwrite is forced on both.
+ * A new file is written with the overwrite flag omitted. This client returns false when that flag
+ * is set and the file is not already there, so a brand-new run log never appeared.
+ * A file that is already there (the log, rewritten every run) is written again with overwrite.
+ * Each of those is tried as a full path and as the folder plus the file name.
+ * A path outside the project directories returns false either way. The same bytes then go through
+ * saveFile, the download / Electron save, which is not limited to those directories, aimed at the
+ * chosen path.
  */
 async function putFile(dir: string, name: string, blob: Blob): Promise<void> {
 	const fs = api().sys_FileSystem;
@@ -238,13 +241,22 @@ async function putFile(dir: string, name: string, blob: Blob): Promise<void> {
 	const sep = sepOf(dir);
 	const path = `${dir}${sep}${name}`;
 	const folder = `${dir}${sep}`;
-	const tries: Array<[string, string | undefined]> = [[path, undefined], [folder, name]];
+	const file = typeof File === 'function' ? new File([blob], name, { type: blob.type || 'application/octet-stream' }) : blob;
+	// Called on the file-system object. A bare call leaves `this` unset, and the client
+	// then throws "Cannot read properties of undefined (reading 'extensionUuid')".
+	const tries: Array<[string, string | undefined, boolean | undefined]> = [
+		[path, undefined, undefined],
+		[folder, name, undefined],
+		[path, undefined, true],
+		[folder, name, true],
+	];
 	let why = `saveFileToFileSystem returned false for ${name}`;
-	for (const [uri, fileName] of tries) {
+	for (const [uri, fileName, force] of tries) {
 		try {
-			// Called on the file-system object. A bare call leaves `this` unset, and the client
-			// then throws "Cannot read properties of undefined (reading 'extensionUuid')".
-			if (await save.call(fs, uri, blob, fileName, true))
+			const ok = force === undefined
+				? await save.call(fs, uri, file, fileName)
+				: await save.call(fs, uri, file, fileName, force);
+			if (ok)
 				return;
 		}
 		catch (e) {
@@ -252,6 +264,20 @@ async function putFile(dir: string, name: string, blob: Blob): Promise<void> {
 				throw e;
 			const text = message(e);
 			why = !text || text === 'could not write' ? `could not write ${name}` : text;
+		}
+	}
+	const download = fs.saveFile;
+	if (download) {
+		try {
+			await download.call(fs, file, path);
+			return;
+		}
+		catch (e) {
+			if (e instanceof TimedOut)
+				throw e;
+			const text = message(e);
+			if (text && text !== 'could not write')
+				why = text;
 		}
 	}
 	throw new Error(why);
