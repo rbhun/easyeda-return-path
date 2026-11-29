@@ -2,7 +2,7 @@
 
 Every change raises the patch number (`0.1.x`) and adds an entry here, newest first. The major and minor numbers change only when the owner declares a milestone; that entry's heading then ends with `- Milestone: <name>`. One version covers the whole repository: `packages/extension/extension.json` and every workspace `package.json` carry it, and the `.eext` file name includes it. `npm run check:version` checks this, and CI checks on pull requests that only the patch number went up (unless a milestone is declared).
 
-## [0.1.104] - 2026-11-29
+## [0.1.105] - 2026-11-29
 
 From Balazs: with the panel open, Escape did nothing. He could start a wire or select a part, but could not leave the wire or clear the selection until he closed the panel and pressed Escape twice.
 
