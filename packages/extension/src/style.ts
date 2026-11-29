@@ -4,18 +4,17 @@ import { readStored, writeStored } from './runner';
 
 export type Rgba = { r: number; g: number; b: number; alpha: number };
 
-// EasyEDA Pro reads marker RGB on either a 0–1 scale (clipping above 1) or a 0–255 scale, so a
-// mixed channel comes out white and only 0 and 255 survive both. Alpha is 0–1 in the current API
-// (the documented call uses alpha: 1). Alpha 255 is out of range there and the line is drawn white,
-// including after the colour is changed, because every palette colour carried it.
+// Marker colour is 0–1 per channel, including alpha. On the current client a channel above 1 makes
+// the whole marker white (not a per-channel clip), so RGB 255 with alpha 1 was still white and
+// changing the named colour did nothing. Alpha 255 was the same. Only 0 and 1 are used for RGB.
 export const PALETTE = {
-	red: { r: 255, g: 0, b: 0, alpha: 1 },
-	yellow: { r: 255, g: 255, b: 0, alpha: 1 },
-	green: { r: 0, g: 255, b: 0, alpha: 1 },
-	cyan: { r: 0, g: 255, b: 255, alpha: 1 },
-	blue: { r: 0, g: 0, b: 255, alpha: 1 },
-	magenta: { r: 255, g: 0, b: 255, alpha: 1 },
-	white: { r: 255, g: 255, b: 255, alpha: 1 },
+	red: { r: 1, g: 0, b: 0, alpha: 1 },
+	yellow: { r: 1, g: 1, b: 0, alpha: 1 },
+	green: { r: 0, g: 1, b: 0, alpha: 1 },
+	cyan: { r: 0, g: 1, b: 1, alpha: 1 },
+	blue: { r: 0, g: 0, b: 1, alpha: 1 },
+	magenta: { r: 1, g: 0, b: 1, alpha: 1 },
+	white: { r: 1, g: 1, b: 1, alpha: 1 },
 } satisfies Record<string, Rgba>;
 export type ColourName = keyof typeof PALETTE;
 

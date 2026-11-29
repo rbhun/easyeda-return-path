@@ -2,6 +2,12 @@
 
 Every change raises the patch number (`0.1.x`) and adds an entry here, newest first. The major and minor numbers change only when the owner declares a milestone; that entry's heading then ends with `- Milestone: <name>`. One version covers the whole repository: `packages/extension/extension.json` and every workspace `package.json` carry it, and the `.eext` file name includes it. `npm run check:version` checks this, and CI checks on pull requests that only the patch number went up (unless a milestone is declared).
 
+## [0.1.113] - 2026-11-30
+
+From Balazs on 0.1.109: every Return Path line is still white, though the panel colours are set and thickness still changes.
+
+- **Marker RGB is 0 or 1.** Alpha was already 1 in 0.1.108/0.1.109. The client still drew white when any RGB channel was 255: a value above 1 makes the whole marker white, not a clipped red or blue. The palette now uses 0 and 1 for red, green and blue. Changing a colour in the panel redraws that colour.
+
 ## [0.1.112] - 2026-11-30
 
 From Balazs, on 0.1.109. The short list still looked wrong. RAD_PCM_IN was 15, with “Return detours around RAD_BCLK near R33 (22.5 mm²)”. The return along the trace is the small 0.6 mm² jog. The 22.5 mm² is the lead from U12’s ground via across the package to the pin.
