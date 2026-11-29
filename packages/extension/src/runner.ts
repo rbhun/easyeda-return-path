@@ -439,6 +439,39 @@ export async function runFolder(): Promise<string | null> {
 	return (await runFolderStatus()).dir;
 }
 
+/**
+ * Writes one diagnostic artifact into the run folder (e.g. a raw API dump).
+ * Returns the written path, or null when the folder/API is unavailable.
+ */
+export async function writeRunArtifact(filename: string, text: string, mime = 'application/json'): Promise<string | null> {
+	const safe = filename.replace(/[/\\]+/g, '_').replace(/^\.+/, '');
+	if (!safe) return null;
+	const folder = await runFolderStatus();
+	if (folder.dir === null) {
+		log(`run artifact not written (${safe}): ${folder.reason}`, 'warn');
+		return null;
+	}
+	const fs = api().sys_FileSystem;
+	if (!fs?.saveFileToFileSystem) {
+		log(`run artifact not written (${safe}): ${NO_SAVE}`, 'warn');
+		return null;
+	}
+	const sep = sepOf(folder.dir);
+	const path = `${folder.dir}${sep}${safe}`;
+	try {
+		await queued('sys_FileSystem.createDirectoryInFileSystem', () => fs.createDirectoryInFileSystem?.(folder.dir!)).catch(() => {});
+		const ok = await queued('sys_FileSystem.saveFileToFileSystem', () =>
+			fs.saveFileToFileSystem!(path, new Blob([text], { type: mime })),
+		);
+		if (!ok) throw new Error('saveFileToFileSystem returned false');
+		log(`run artifact written: ${path}`);
+		return path;
+	} catch (e) {
+		log(`run artifact not written to ${path}: ${message(e)}`, 'warn');
+		return null;
+	}
+}
+
 interface UnwrittenRun {
 	base: string;
 	log: string;

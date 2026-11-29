@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { circle, difference, rect, union, MULTI_LAYER, type Paths, type Stackup, type Track, type Via } from '@returnpath/core';
 import { checkNetGeometry, type CheckBoardInput } from '../src/rcp/checker.js';
+import { assessPourFillAlignment } from '../src/rcp/eda-reader.js';
 
 function make4LayerStackup(): Stackup {
   return {
@@ -337,4 +338,14 @@ test('Item 3: reference ground defaults to driver ground pin, flags domain_cross
   const gndCrossings = overridden.findings.filter((f) => f.kind === 'domain_crossing');
   assert.equal(gndCrossings.length, 1);
   assert.match(gndCrossings[0].detail, /GND/);
+});
+
+test('0.1.98: assessPourFillAlignment ignores a footprint-sized board outline that would invent a huge protrusion', () => {
+  const pourOutline = [rect(60, 40, 124, 80)]; // ~board-sized pour
+  const fill = [rect(59, 40, 118, 74)]; // inset a few mm — not protruding
+  // Chip footprint polyline on the outline layer, inside every pour — the 0.1.97 false-alarm frame.
+  const footprintBoard = [rect(20, 15, 12, 12)];
+  const fit = assessPourFillAlignment(pourOutline, footprintBoard, fill, 2, 'GND', [], []);
+  assert.equal(fit.misplaced, false);
+  assert.ok(fit.protrusionMm < 0.5, `protrusion ${fit.protrusionMm}`);
 });

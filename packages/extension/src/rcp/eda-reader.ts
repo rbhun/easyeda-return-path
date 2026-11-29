@@ -40,8 +40,8 @@ import {
   type Track,
   type Via,
 } from '@returnpath/core';
-import { outlineFromSource } from '../eda-board.js';
-import { log } from '../runner.js';
+import { outlineCovers, outlineFromSource } from '../eda-board.js';
+import { log, writeRunArtifact } from '../runner.js';
 import {
   POUR_OFFSET_THRESHOLD_MM,
   round3,
@@ -364,6 +364,74 @@ type PouredLike = {
   getState_PourFills(): Array<{ fill?: boolean; path?: unknown; lineWidth?: number; strokeWidth?: number }>;
 };
 
+/** Pour primitive ids whose raw `PCB_PrimitivePoured.get` payload is written to the run folder. */
+const DUMP_POUR_PRIMITIVE_IDS = new Set(['3f9f54f8a192530b']);
+const dumpedPourIds = new Set<string>();
+
+function jsonSafe(value: unknown, depth = 0): unknown {
+  if (depth > 12) return '[max depth]';
+  if (value == null || typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') return value;
+  if (typeof value === 'bigint') return value.toString();
+  if (typeof value === 'function') return `[function ${value.name || 'anonymous'}]`;
+  if (Array.isArray(value)) return value.slice(0, 500).map((v) => jsonSafe(v, depth + 1));
+  if (typeof value !== 'object') return String(value);
+  const o = value as Record<string, unknown>;
+  if (typeof o.getSource === 'function') {
+    try {
+      return { getSource: jsonSafe(o.getSource(), depth + 1) };
+    } catch (e) {
+      return { getSourceError: e instanceof Error ? e.message : String(e) };
+    }
+  }
+  const out: Record<string, unknown> = {};
+  const keys = new Set<string>(Object.keys(o));
+  for (const name of Object.getOwnPropertyNames(o)) keys.add(name);
+  // EasyEDA primitives often expose state only through getState_* methods.
+  for (const key of Object.getOwnPropertyNames(Object.getPrototypeOf(o) ?? {})) {
+    if (key.startsWith('getState_') || key === 'getSource') keys.add(key);
+  }
+  for (const key of [...keys].sort()) {
+    if (key === 'constructor') continue;
+    try {
+      const v = o[key];
+      out[key] = typeof v === 'function' ? jsonSafe((v as () => unknown).call(o), depth + 1) : jsonSafe(v, depth + 1);
+    } catch (e) {
+      out[key] = { error: e instanceof Error ? e.message : String(e) };
+    }
+  }
+  return out;
+}
+
+function pourIdOfRaw(raw: unknown): string | undefined {
+  const o = (Array.isArray(raw) ? raw[0] : raw) as Record<string, unknown> | undefined;
+  if (!o || typeof o !== 'object') return undefined;
+  try {
+    const fromFn = typeof o.getState_PourPrimitiveId === 'function' ? (o.getState_PourPrimitiveId as () => unknown)() : undefined;
+    if (typeof fromFn === 'string' && fromFn) return fromFn;
+  } catch {
+    // ignore
+  }
+  const v = o.pourPrimitiveId ?? o.PourPrimitiveId;
+  return typeof v === 'string' && v ? v : undefined;
+}
+
+async function maybeDumpPouredRaw(raw: unknown, pouredId: string): Promise<void> {
+  const pourId = pourIdOfRaw(raw);
+  if (!pourId || !DUMP_POUR_PRIMITIVE_IDS.has(pourId) || dumpedPourIds.has(pourId)) return;
+  dumpedPourIds.add(pourId);
+  const payload = {
+    capturedAt: new Date().toISOString(),
+    pourPrimitiveId: pourId,
+    pouredPrimitiveId: pouredId,
+    note: 'Raw PCB_PrimitivePoured.get payload for POUR2; used to confirm live EasyEDA 4.1 fill units/frame.',
+    raw: jsonSafe(raw),
+  };
+  const name = `pcb-primitive-poured-${pourId}.json`;
+  const path = await writeRunArtifact(name, `${JSON.stringify(payload, null, 2)}\n`);
+  if (path) log(`checkNet: dumped raw PCB_PrimitivePoured.get for pour ${pourId} to ${path}`);
+  else log(`checkNet: could not dump raw PCB_PrimitivePoured.get for pour ${pourId}`, 'warn');
+}
+
 function asPoured(x: unknown): PouredLike | undefined {
   const o = (Array.isArray(x) ? x[0] : x) as Record<string, unknown> | undefined;
   if (!o || typeof o !== 'object') return undefined;
@@ -453,6 +521,7 @@ async function readPouredPrimitives(warnings: string[]): Promise<PouredLike[]> {
         }
         try {
           const raw = await withTimeout(api.get(id), POURED_SINGLE_TIMEOUT_MS, `pcb_PrimitivePoured.get(${id})`);
+          await maybeDumpPouredRaw(raw, id);
           const parsed = asPoured(raw);
           if (parsed) out.push(parsed);
         } catch (err) {
@@ -530,32 +599,31 @@ export interface PourAlignmentAssessment {
   reason?: string;
 }
 
-/**
- * Verifies whether a scaled computed pour fill actually aligns with its effective outline
- * (`outline ∩ boardOutline`) and board antipads (other-net vias/pads), instead of assuming
- * a raw outline-vs-fill bbox difference is a misplacement (pours drawn larger than the board
- * outline legitimately clip to the board edge with zero protrusion and zero shorted antipads).
- */
-export function assessPourFillAlignment(
-  outline: Paths,
-  boardOutline: Paths,
+interface OutlineFit {
+  effectiveOutline: Paths;
+  protrusionMm: number;
+  outsideArea: number;
+  outsideFraction: number;
+  centerShiftMm: { x: number; y: number } | null;
+  overlapArea: number;
+  fillArea: number;
+  shortedObstacles: number;
+  totalOtherObstacles: number;
+  misplaced: boolean;
+  reason?: string;
+}
+
+function fitFillToOutline(
+  effectiveOutline: Paths,
   scaled: Paths,
   layer: number,
   net: string,
   vias: Via[],
   pads: CheckPad[],
-): PourAlignmentAssessment {
-  let effectiveOutline = outline;
-  if (boardOutline.length && outline.length) {
-    const clipped = intersect(outline, boardOutline);
-    if (Math.abs(area(clipped)) > 1e-4) effectiveOutline = clipped;
-  }
-
+): OutlineFit {
   const effBox = bbox(effectiveOutline);
   const sb = bbox(scaled);
-  const rawCenterShiftMm = centerShift(bbox(outline), sb);
   const centerShiftMm = centerShift(effBox, sb);
-
   const fillArea = Math.abs(area(scaled));
   const overlapArea = Math.abs(area(intersect(scaled, effectiveOutline)));
   const protrusionMm =
@@ -621,13 +689,91 @@ export function assessPourFillAlignment(
   return {
     effectiveOutline,
     protrusionMm,
+    outsideArea,
     outsideFraction,
     centerShiftMm,
-    rawCenterShiftMm,
+    overlapArea,
+    fillArea,
     shortedObstacles,
     totalOtherObstacles,
     misplaced,
     reason,
+  };
+}
+
+/**
+ * Verifies whether a scaled computed pour fill actually aligns with its effective outline
+ * (`outline ∩ boardOutline`) and board antipads (other-net vias/pads), instead of assuming
+ * a raw outline-vs-fill bbox difference is a misplacement (pours drawn larger than the board
+ * outline legitimately clip to the board edge with zero protrusion and zero shorted antipads).
+ *
+ * When clipping to the board outline makes the fill look wildly misplaced while the pour outline
+ * itself fits (typical of a footprint polyline wrongly used as the board outline), the board
+ * outline clip is ignored for that pour.
+ */
+export function assessPourFillAlignment(
+  outline: Paths,
+  boardOutline: Paths,
+  scaled: Paths,
+  layer: number,
+  net: string,
+  vias: Via[],
+  pads: CheckPad[],
+): PourAlignmentAssessment {
+  const againstPour = fitFillToOutline(outline, scaled, layer, net, vias, pads);
+  const rawCenterShiftMm = centerShift(bbox(outline), bbox(scaled));
+
+  let clippedOutline = outline;
+  if (boardOutline.length && outline.length) {
+    const clipped = intersect(outline, boardOutline);
+    if (Math.abs(area(clipped)) > 1e-4) clippedOutline = clipped;
+  }
+
+  if (clippedOutline === outline) {
+    return {
+      effectiveOutline: againstPour.effectiveOutline,
+      protrusionMm: againstPour.protrusionMm,
+      outsideFraction: againstPour.outsideFraction,
+      centerShiftMm: againstPour.centerShiftMm,
+      rawCenterShiftMm,
+      shortedObstacles: againstPour.shortedObstacles,
+      totalOtherObstacles: againstPour.totalOtherObstacles,
+      misplaced: againstPour.misplaced,
+      reason: againstPour.reason,
+    };
+  }
+
+  const againstBoard = fitFillToOutline(clippedOutline, scaled, layer, net, vias, pads);
+  // Footprint-as-board-outline: identical huge protrusions on every pour. Prefer the pour outline
+  // when it fits and the board clip adds a large false protrusion.
+  if (
+    againstBoard.misplaced &&
+    !againstPour.misplaced &&
+    againstBoard.protrusionMm > againstPour.protrusionMm + 5
+  ) {
+    return {
+      effectiveOutline: againstPour.effectiveOutline,
+      protrusionMm: againstPour.protrusionMm,
+      outsideFraction: againstPour.outsideFraction,
+      centerShiftMm: againstPour.centerShiftMm,
+      rawCenterShiftMm,
+      shortedObstacles: againstPour.shortedObstacles,
+      totalOtherObstacles: againstPour.totalOtherObstacles,
+      misplaced: false,
+      reason: undefined,
+    };
+  }
+
+  return {
+    effectiveOutline: againstBoard.effectiveOutline,
+    protrusionMm: againstBoard.protrusionMm,
+    outsideFraction: againstBoard.outsideFraction,
+    centerShiftMm: againstBoard.centerShiftMm,
+    rawCenterShiftMm,
+    shortedObstacles: againstBoard.shortedObstacles,
+    totalOtherObstacles: againstBoard.totalOtherObstacles,
+    misplaced: againstBoard.misplaced,
+    reason: againstBoard.reason,
   };
 }
 
@@ -686,21 +832,67 @@ function evenOddDepth(rings: CapturedRing[], at: Pt, k: number): number {
   return copper || other;
 }
 
-async function readBoardOutline(rawLines: IPCB_PrimitiveLine[] | undefined): Promise<Paths> {
-  if (typeof eda.pcb_PrimitivePolyline?.getAll === 'function') {
-    try {
-      const polys = (await eda.pcb_PrimitivePolyline.getAll(undefined, LAYER_OUTLINE as never)) ?? [];
-      const rings: Paths = [];
-      for (const pl of polys) {
-        if ((pl.getState_Layer() as number) !== LAYER_OUTLINE) continue;
-        for (const r of decodeRings(pl.getState_Polygon().getSource(), conv, MIL)) {
-          if (r.length >= 3) rings.push(r);
-        }
+/**
+ * Board outline for pour-fill alignment. Same rules as `readOutline` in eda-board:
+ * reject footprint polylines that do not cover copper, prefer the document BOARD_OUTLINE.
+ */
+async function readBoardOutline(
+  rawLines: IPCB_PrimitiveLine[] | undefined,
+  copperPts: Pt[],
+  warnings: string[],
+): Promise<Paths> {
+  const rings: Paths = [];
+  const api = eda.pcb_PrimitivePolyline;
+  const fromPolylines = async (label: string, layer?: number) => {
+    if (typeof api?.getAll !== 'function') return;
+    const all = (await api.getAll(undefined, layer as never)) ?? [];
+    const onOutline = all.filter((pl) => (pl.getState_Layer() as number) === LAYER_OUTLINE);
+    log(`checkNet: ${label}: ${all.length} polylines, ${onOutline.length} on the outline layer`);
+    for (const pl of onOutline) {
+      for (const r of decodeRings(pl.getState_Polygon().getSource(), conv, MIL)) {
+        if (r.length >= 3) rings.push(r);
       }
-      if (rings.length) return union(rings);
-    } catch {
-      // Fall through to line segments / document source.
     }
+  };
+
+  if (typeof api?.getAll === 'function') {
+    try {
+      await fromPolylines('board outline', LAYER_OUTLINE);
+      if (!rings.length) await fromPolylines('board outline, all layers');
+    } catch (e) {
+      log(`checkNet: board outline not readable (${e instanceof Error ? e.message : String(e)})`, 'warn');
+    }
+  }
+
+  const fromApi = rings.length ? union(rings) : [];
+  if (outlineCovers(fromApi, copperPts)) {
+    log(`checkNet: board outline from polylines ${fmtBox(bbox(fromApi))}`);
+    return fromApi;
+  }
+
+  const text = await documentText();
+  if (text) {
+    const fromDoc = outlineFromSource(text);
+    log(`checkNet: board outline from the document source: ${fromDoc.length} ring(s) in ${text.length} characters`);
+    if (fromDoc.length && (outlineCovers(fromDoc, copperPts) || !fromApi.length)) {
+      if (fromApi.length) {
+        log(
+          'checkNet: the polyline outline does not cover the copper; using the board outline from the document source',
+          'warn',
+        );
+        warnings.push(
+          'Board outline polyline does not cover copper (likely a footprint); using BOARD_OUTLINE from the document source.',
+        );
+      }
+      const united = union(fromDoc);
+      log(`checkNet: board outline ${fmtBox(bbox(united))}`);
+      return united;
+    }
+  }
+
+  if (fromApi.length) {
+    log(`checkNet: board outline from polylines (coverage weak) ${fmtBox(bbox(fromApi))}`, 'warn');
+    return fromApi;
   }
 
   const outlinePts: Pt[] = [];
@@ -711,6 +903,7 @@ async function readBoardOutline(rawLines: IPCB_PrimitiveLine[] | undefined): Pro
   if (outlinePts.length >= 4) {
     const b = bbox([outlinePts]);
     if (finiteBox(b) && b.maxX > b.minX && b.maxY > b.minY) {
+      warnings.push('Board outline built from line segments; using their bounding box.');
       return [[
         { x: b.minX, y: b.minY },
         { x: b.maxX, y: b.minY },
@@ -720,11 +913,7 @@ async function readBoardOutline(rawLines: IPCB_PrimitiveLine[] | undefined): Pro
     }
   }
 
-  const text = await documentText();
-  if (text) {
-    const rings = outlineFromSource(text);
-    if (rings.length) return union(rings);
-  }
+  warnings.push('No board outline found; pour fill alignment is checked against pour outlines only.');
   return [];
 }
 
@@ -882,10 +1071,12 @@ async function readCopperByLayer(
         alignment = assessPourFillAlignment(outline, boardOutline, scaled, layer, net, vias, pads);
         const ob = bbox(outline);
         const sb = bbox(scaled);
+        const eb = bbox(alignment.effectiveOutline);
+        const bb = boardOutline.length ? bbox(boardOutline) : null;
         const shift = alignment.centerShiftMm;
         const delta = bboxDelta(ob, sb);
         const diag =
-          `Pour "${name}" (${id}) on layer ${layer}, net ${net}: pouredScale k=${k}; outline bbox ${fmtBox(ob)}; raw fill bbox ${fmtBox(bbox(merged))}; scaled fill bbox ${fmtBox(sb)}; protrusion ${alignment.protrusionMm} mm; shorted obstacles ${alignment.shortedObstacles}/${alignment.totalOtherObstacles}; center shift dx ${shift?.x ?? 'n/a'} mm, dy ${shift?.y ?? 'n/a'} mm; bbox delta min dx ${delta?.minX ?? 'n/a'} dy ${delta?.minY ?? 'n/a'}, max dx ${delta?.maxX ?? 'n/a'} dy ${delta?.maxY ?? 'n/a'}.`;
+          `Pour "${name}" (${id}) on layer ${layer}, net ${net}: pouredScale k=${k}; outline bbox ${fmtBox(ob)}; effective outline bbox ${fmtBox(eb)}; board outline bbox ${bb ? fmtBox(bb) : 'none'}; raw fill bbox ${fmtBox(bbox(merged))}; scaled fill bbox ${fmtBox(sb)}; protrusion ${alignment.protrusionMm} mm; shorted obstacles ${alignment.shortedObstacles}/${alignment.totalOtherObstacles}; center shift dx ${shift?.x ?? 'n/a'} mm, dy ${shift?.y ?? 'n/a'} mm; bbox delta min dx ${delta?.minX ?? 'n/a'} dy ${delta?.minY ?? 'n/a'}, max dx ${delta?.maxX ?? 'n/a'} dy ${delta?.maxY ?? 'n/a'}.`;
         if (alignment.misplaced) {
           const msg = `Misplaced pour fill — ${alignment.reason}: ${diag}`;
           warnings.push(msg);
@@ -901,10 +1092,13 @@ async function readCopperByLayer(
             shortedObstacles: alignment.shortedObstacles,
             reason: alignment.reason ?? 'pour fill misaligned',
           });
+          // Do not feed a known-misplaced fill into copper — fall back to the pour outline.
+          fill = outline;
         } else {
           log(`checkNet: ${diag}`);
+          // Aligned fill (after pouredScale when the API still returns 10-mil units) is used directly.
+          fill = Math.abs(area(scaled)) > 0 ? scaled : undefined;
         }
-        fill = Math.abs(area(scaled)) > 0 ? scaled : undefined;
       }
       if (capture) {
         capture.pours.push({
@@ -1415,7 +1609,12 @@ export async function readBoardForCheck(refresh = false, capture?: CopperCapture
   });
 
   const components = await readComponentsForCheck(pads, rawNames);
-  const boardOutline = await readBoardOutline(rawLines);
+  const copperPts: Pt[] = [
+    ...tracks.flatMap((t) => [t.a, t.b]),
+    ...pads.map((p) => p.at),
+    ...vias.map((v) => v.at),
+  ];
+  const boardOutline = await readBoardOutline(rawLines, copperPts, warnings);
   const misplacedPours: MisplacedPourInfo[] = [];
   const copperByLayer = await readCopperByLayer(copperIds, boardOutline, vias, pads, warnings, misplacedPours, capture);
   const signalTracks = await addPlaneLayerCopper(copperByLayer, copperIds, stackup, tracks, vias, pads, warnings);
