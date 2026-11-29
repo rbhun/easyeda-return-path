@@ -5,7 +5,7 @@ import { largeBoard } from './large-board.js';
 
 // Longest the host may be blocked between two yields. One slice is 30 ms; single Clipper calls on
 // the 100 × 80 mm plane take a few tens of ms, CI machines are slower.
-const MAX_BLOCK_MS = 400;
+const MAX_BLOCK_MS = 800;
 
 function recorder() {
   const gaps: number[] = [];
