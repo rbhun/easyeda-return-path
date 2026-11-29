@@ -161,7 +161,7 @@ Fast geometry checks and markers still work directly too:
 | --- | --- | --- |
 | `mcp.rcp.info` | `null` or `{}` | `{ service, version, pcbUuid, copperLayers, stackup, unit, defaultRules, topics }` |
 | `mcp.rcp.listNets` | `{ offset?, limit?, includePower? }` | `{ unit, total, totalAll, offset, limit, includePower, hasMore, nets, truncated? }` |
-| `mcp.rcp.checkNet` | `{ net, rules?, refresh? }` | `{ net, unit, skipped?, reason?, segmentsChecked, viasChecked, referenceNetsUsed, rulesApplied, summary, findings, truncated?, warnings? }` |
+| `mcp.rcp.checkNet` | `{ net, rules?, refresh? }` | `{ net, unit, skipped?, reason?, assessed?, notAssessedReason?, speedHz?, speedSource?, segmentsChecked, viasChecked, referenceNetsUsed, rulesApplied, summary, findings, truncated?, warnings? }` |
 | `mcp.rcp.probeCopper` | `{ layer, x, y, radiusMm? }` | `{ unit, layer, x, y, radiusMm, nets, verdict, tracks, pours, fills }` |
 | `mcp.rcp.showFindings` | `{ findings, color?, lineWidth?, zoom?, clearExisting? }` | `{ shown, unit }` |
 | `mcp.rcp.clearMarkers` | `null` or `{}` | `{ cleared, unit }` |
@@ -257,7 +257,7 @@ Lists PCB nets in pages so replies stay small on large boards.
 
 #### `mcp.rcp.checkNet`
 
-Runs return-current-path checks for a single net (matched case-insensitively, matching EasyEDA's net semantics). Adjacent findings along a trace are merged to keep replies compact.
+Runs return-current-path checks for a single net (matched case-insensitively, matching EasyEDA's net semantics). Adjacent findings along a trace are merged to keep replies compact. The reply includes `speedHz` and `speedSource` (`boardInfo` → config → `assumed` from the net name) so assumed-speed labelling can be checked over the bridge. When live pour fills on relevant layers are misplaced above the offset threshold, the reply sets `assessed: false` with `notAssessedReason` instead of returning 0 findings over bad copper.
 
 **Request:**
 

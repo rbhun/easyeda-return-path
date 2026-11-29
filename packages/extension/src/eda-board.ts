@@ -498,7 +498,7 @@ export function outlineFromSource(text: string): Paths {
 }
 
 /** True when the outline's box holds most of the copper. A footprint shape on the outline layer does not. */
-function outlineCovers(rings: Paths, pts: Pt[]): boolean {
+export function outlineCovers(rings: Paths, pts: Pt[]): boolean {
 	if (!rings.length)
 		return false;
 	if (!pts.length)
@@ -1057,40 +1057,32 @@ export async function readBoard(): Promise<Board> {
 	];
 	const outline = await readOutline(outlineSegments, copperPts, warnings);
 	// Guard against misplaced live pour fills (e.g. offset > 0.5 mm outside outline or covering other-net antipads).
-	for (const p of pours) {
-		if (!p.poured?.length || !p.outline.length)
-			continue;
-		let effectiveOutline = p.outline;
-		if (outline.length) {
-			const clipped = intersect(p.outline, outline);
-			if (Math.abs(area(clipped)) > 1e-4)
-				effectiveOutline = clipped;
-		}
-		const fillArea = Math.abs(area(p.poured));
-		const overlapArea = Math.abs(area(intersect(p.poured, effectiveOutline)));
+	const fitPour = (effectiveOutline: Paths, poured: Paths, layer: number, net: string) => {
+		const fillArea = Math.abs(area(poured));
+		const overlapArea = Math.abs(area(intersect(poured, effectiveOutline)));
 		const eb = bbox(effectiveOutline);
-		const sb = bbox(p.poured);
+		const sb = bbox(poured);
 		const protrusion = Math.max(0, eb.minX - sb.minX, sb.maxX - eb.maxX, eb.minY - sb.minY, sb.maxY - eb.maxY);
-		const outsideArea = fillArea > 1e-4 ? Math.abs(area(difference(p.poured, inflate(effectiveOutline, 0.25)))) : 0;
+		const outsideArea = fillArea > 1e-4 ? Math.abs(area(difference(poured, inflate(effectiveOutline, 0.25)))) : 0;
 		const outsideFraction = fillArea > 1e-4 ? outsideArea / fillArea : 0;
 		const shiftDist = Math.hypot((sb.minX + sb.maxX) / 2 - (eb.minX + eb.maxX) / 2, (sb.minY + sb.maxY) / 2 - (eb.minY + eb.maxY) / 2);
 		let shorted = 0;
 		let otherCount = 0;
 		for (const v of vias) {
-			if (!v.net || sameNet(v.net, p.net) || !pointInPaths(v.at, effectiveOutline))
+			if (!v.net || sameNet(v.net, net) || !pointInPaths(v.at, effectiveOutline))
 				continue;
 			otherCount += 1;
-			if (pointInPaths(v.at, p.poured))
+			if (pointInPaths(v.at, poured))
 				shorted += 1;
 		}
 		for (const pad of pads) {
-			if (!pad.net || sameNet(pad.net, p.net) || (pad.layer !== p.layer && pad.layer !== MULTI_LAYER) || !pointInPaths(pad.at, effectiveOutline))
+			if (!pad.net || sameNet(pad.net, net) || (pad.layer !== layer && pad.layer !== MULTI_LAYER) || !pointInPaths(pad.at, effectiveOutline))
 				continue;
 			otherCount += 1;
-			if (pointInPaths(pad.at, p.poured))
+			if (pointInPaths(pad.at, poured))
 				shorted += 1;
 		}
-		const misplacedReason = fillArea > 0 && overlapArea <= 1e-4
+		const reason = fillArea > 0 && overlapArea <= 1e-4
 			? 'computed fill has zero overlap with its pour outline'
 			: (protrusion > 0.5 && (outsideArea > 0.5 || outsideFraction > 0.02))
 				? `computed fill protrudes ${protrusion.toFixed(2)} mm outside its pour/board outline`
@@ -1099,6 +1091,25 @@ export async function readBoard(): Promise<Board> {
 					: (shorted >= 2 || (shorted >= 1 && (protrusion > 0.1 || shiftDist > 0.5)))
 						? `computed fill covers ${shorted}/${otherCount} other-net via/pad centers (antipads misaligned)`
 						: undefined;
+		return { protrusion, reason };
+	};
+	for (const p of pours) {
+		if (!p.poured?.length || !p.outline.length)
+			continue;
+		const againstPour = fitPour(p.outline, p.poured, p.layer, p.net);
+		let effectiveOutline = p.outline;
+		if (outline.length) {
+			const clipped = intersect(p.outline, outline);
+			if (Math.abs(area(clipped)) > 1e-4)
+				effectiveOutline = clipped;
+		}
+		const againstBoard = effectiveOutline === p.outline ? againstPour : fitPour(effectiveOutline, p.poured, p.layer, p.net);
+		// Footprint-as-board-outline: prefer the pour outline when it fits and the board clip adds a large false protrusion.
+		const misplacedReason =
+			againstBoard.reason &&
+			!(againstPour.reason === undefined && againstBoard.protrusion > againstPour.protrusion + 5)
+				? againstBoard.reason
+				: againstPour.reason;
 		if (misplacedReason) {
 			const msg = `Pour "${p.name || p.id}" (${p.net}) on layer ${p.layer} has a misplaced computed fill (${misplacedReason}); falling back to its outline.`;
 			log(`read board: ${msg}`, 'warn');

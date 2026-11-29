@@ -2,6 +2,14 @@
 
 Every change raises the patch number (`0.1.x`) and adds an entry here, newest first. The major and minor numbers change only when the owner declares a milestone; that entry's heading then ends with `- Milestone: <name>`. One version covers the whole repository: `packages/extension/extension.json` and every workspace `package.json` carry it, and the `.eext` file name includes it. `npm run check:version` checks this, and CI checks on pull requests that only the patch number went up (unless a milestone is declared).
 
+## [0.1.98] - 2026-11-29
+
+From Balazs on 0.1.97 after a full EasyEDA restart (`mcp.rcp.info` = 0.1.97). Ground domain and the not-assessed guard worked; every net was still not assessed because protrusion was wrong.
+
+- **Pour protrusion frame fix.** `checkNet`'s board-outline reader now rejects footprint polylines that do not cover copper (same `outlineCovers` rule as `readBoard`), prefers the document `BOARD_OUTLINE`, and logs board/effective outline bboxes beside the pour/fill bboxes. When clipping to a bad board outline invents a huge protrusion while the pour outline itself fits the fill, that clip is ignored. This clears the false identical `protrudes 92.225 mm` / `centre shift −41/−30 mm` on every GND pour.
+- **Raw `PCB_PrimitivePoured.get` dump for POUR2.** On board read, the raw API payload for pour `3f9f54f8a192530b` is written to the run folder as `pcb-primitive-poured-3f9f54f8a192530b.json` so the live EasyEDA 4.1 fill units/frame are visible. Aligned fills (after `pouredScale` when the API still returns 10-mil units) are used directly; known-misplaced fills fall back to the pour outline.
+- **`speedHz` and `speedSource` on `mcp.rcp.checkNet`.** Reply includes the resolved speed (`boardInfo` → config → assumed from net name) so assumed-speed labelling can be checked over the bridge. Disable/enable-only update from 0.1.97 → 0.1.98 is the stale-bus cleanup test.
+
 ## [0.1.97] - 2026-11-29
 
 From Balazs's testing on EasyEDA 4.1 (live R-Com dongle via the bridge, `.epro2` backup from editor 4.1.105, and `.epro3` File → Save As with `DOCTYPE PCB 1.8`, `editorVersion 2.2.C`).

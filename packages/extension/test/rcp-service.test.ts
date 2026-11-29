@@ -858,3 +858,42 @@ test('Item 5: case-only net name variants emit net-hygiene warning in mcp.rcp.ch
     );
   }
 });
+
+test('0.1.98: footprint polyline as board outline does not mark aligned pours misplaced', async () => {
+  const env = installMockEda({ pouredUnitMil: 10 });
+  const edaObj = (globalThis as unknown as { eda: Record<string, unknown> }).eda;
+  // Chip footprint polyline on the outline layer, inside the pours. The 0.1.97 reader used this as
+  // boardOutline, so every GND pour clipped to the same small box and reported identical ~92 mm
+  // protrusions / −41/−30 mm centre shifts while the pour-vs-fill bboxes were only 3–7 mm apart.
+  const footprint = rect(10, 20, 10, 10);
+  edaObj.pcb_PrimitivePolyline = {
+    getAll: async () => [
+      {
+        getState_PrimitiveId: () => 'FP_OUTLINE',
+        getState_Layer: () => 11,
+        getState_Polygon: () => ({ getSource: () => [ringToSource(footprint, 1)] }),
+      },
+    ],
+  };
+
+  const reply = await env.call<CheckNetReplyData>('mcp.rcp.checkNet', {
+    net: 'USB_DP',
+    rules: { planeEdgeClearanceFactor: 0 },
+  });
+  assert.equal(reply.ok, true);
+  if (reply.ok) {
+    assert.notEqual(reply.data.assessed, false, reply.data.notAssessedReason ?? String(reply.data.warnings));
+    assert.ok(!reply.data.warnings?.some((w) => /Misplaced pour fill|protrudes \d/i.test(w)), String(reply.data.warnings));
+    assert.equal(reply.data.findings.filter((f) => f.kind === 'plane_split_crossing').length, 1);
+  }
+});
+
+test('0.1.98: mcp.rcp.checkNet reports speedHz and speedSource for bridge assumed-speed checks', async () => {
+  const env = installMockEda();
+  const reply = await env.call<CheckNetReplyData>('mcp.rcp.checkNet', { net: 'USB_DP' });
+  assert.equal(reply.ok, true);
+  if (reply.ok) {
+    assert.equal(reply.data.speedSource, 'assumed');
+    assert.equal(reply.data.speedHz, 12e6);
+  }
+});

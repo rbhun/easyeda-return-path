@@ -127,6 +127,10 @@ export interface CheckNetReplyData {
   /** False when live pour fills on relevant layers are misplaced above the offset threshold. */
   assessed?: boolean;
   notAssessedReason?: string;
+  /** Resolved signal speed in Hz (BoardInfo → config → net-name assumption). */
+  speedHz?: number;
+  /** Where speedHz came from. */
+  speedSource?: 'boardInfo' | 'config' | 'assumed';
   segmentsChecked: number;
   viasChecked: number;
   referenceNetsUsed: string[];

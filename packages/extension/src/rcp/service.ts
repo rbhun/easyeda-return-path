@@ -1,4 +1,12 @@
-import { netKey } from '@returnpath/core';
+import {
+  classifySignal,
+  CLOCK_KIND,
+  GENERIC,
+  netInfo,
+  netKey,
+  signalKindForProtocol,
+  type SignalKind,
+} from '@returnpath/core';
 import extensionConfig from '../../extension.json' with { type: 'json' };
 import { checkNetGeometry, summarizeFindings } from './checker.js';
 import { getEffectiveCheckRules, getRcpConfig, readCurrentProjectConfig, setRcpConfig } from './config.js';
@@ -210,13 +218,28 @@ async function handleCheckNet(message: unknown): Promise<CheckNetReplyData> {
   }
 
   const rules = await getEffectiveCheckRules(req.rules ?? null);
-  const { boardInfo } = await readCurrentProjectConfig();
+  const { boardInfo, stored } = await readCurrentProjectConfig();
   const res = checkNetGeometry({ ...snapshotToCheckInput(snap), boardInfo }, resolved, rules);
+
+  const known = netInfo(boardInfo, resolved);
+  const pinNames = snap.pads.filter((p) => p.net && netKey(p.net) === netKey(resolved)).map((p) => p.pinName);
+  const recognised = classifySignal(resolved, pinNames);
+  const kind: SignalKind =
+    (known?.protocol ? signalKindForProtocol(known.protocol) : undefined) ??
+    (known?.kind === 'clock' && !recognised ? CLOCK_KIND : recognised) ??
+    GENERIC;
+  const configSpeedHz = stored.hf.speedHz;
+  const speedHz = known?.speedHz ?? configSpeedHz ?? kind.speeds[kind.dflt].hz;
+  const speedSource: 'boardInfo' | 'config' | 'assumed' =
+    known?.speedHz !== undefined ? 'boardInfo' : configSpeedHz !== undefined ? 'config' : 'assumed';
+
   const payload: CheckNetReplyData = {
     net: res.net,
     unit: 'mm',
     ...(res.skipped ? { skipped: true, reason: res.reason } : {}),
     ...(res.assessed === false ? { assessed: false, notAssessedReason: res.notAssessedReason } : {}),
+    speedHz,
+    speedSource,
     segmentsChecked: res.segmentsChecked,
     viasChecked: res.viasChecked,
     referenceNetsUsed: res.referenceNetsUsed,
