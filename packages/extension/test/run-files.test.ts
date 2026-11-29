@@ -291,6 +291,27 @@ test('a full path the file system refuses is written as the folder plus the file
 	assert.equal(mock.toasts.filter(t => /were not written/.test(t)).length, 0);
 });
 
+test('a save that reads extensionUuid on the file-system object writes into the chosen folder', async () => {
+	const dir = '/Users/rbhun/Downloads';
+	const storage = new Map<string, unknown>([['runFolder', dir]]);
+	const mock = install({ fileSystem: 'allowed', storage }, d => (d.kind === 'confirm' ? false : d.dflt));
+	const fs = mock.eda.sys_FileSystem as Fs;
+	fs.getEdaPath = async () => '';
+	fs.saveFileToFileSystem = async function (this: unknown, uri: string, data: Blob, name?: string, force?: boolean) {
+		if (this !== fs)
+			throw new TypeError("Cannot read properties of undefined (reading 'extensionUuid')");
+		mock.files.set(name ? `${uri}${name}` : uri, await data.text());
+		assert.equal(force, true);
+		return true;
+	};
+	await ext.showReturnPath();
+	const [run] = runs(mock.files, dir);
+	assert.equal(run.results.command, 'HF check');
+	assert.match(mock.files.get(`${dir}/returnpath-log.txt`) ?? '', /run files written: /);
+	assert.equal(mock.toasts.filter(t => /were not written/.test(t)).length, 0);
+	assert.equal(mock.dialogs.filter(d => /could not be written/.test(d.prompt)).length, 0);
+});
+
 test('a refused save is reported again on the next run, naming the file', async () => {
 	const storage = new Map<string, unknown>([['runFolder', CHOSEN]]);
 	const mock = install({ fileSystem: 'allowed', storage }, d => (d.kind === 'confirm' ? false : d.dflt));

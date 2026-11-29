@@ -231,8 +231,9 @@ type SaveCall = (uri: string, data: Blob, name?: string, force?: boolean) => Pro
  * the file name, which is the other form the API accepts. Overwrite is forced on both.
  */
 async function putFile(dir: string, name: string, blob: Blob): Promise<void> {
-	const save = api().sys_FileSystem?.saveFileToFileSystem as SaveCall | undefined;
-	if (!save)
+	const fs = api().sys_FileSystem;
+	const save = fs?.saveFileToFileSystem as SaveCall | undefined;
+	if (!fs || !save)
 		throw new Error(NO_SAVE);
 	const sep = sepOf(dir);
 	const path = `${dir}${sep}${name}`;
@@ -241,7 +242,9 @@ async function putFile(dir: string, name: string, blob: Blob): Promise<void> {
 	let why = `saveFileToFileSystem returned false for ${name}`;
 	for (const [uri, fileName] of tries) {
 		try {
-			if (await save(uri, blob, fileName, true))
+			// Called on the file-system object. A bare call leaves `this` unset, and the client
+			// then throws "Cannot read properties of undefined (reading 'extensionUuid')".
+			if (await save.call(fs, uri, blob, fileName, true))
 				return;
 		}
 		catch (e) {
