@@ -2,6 +2,12 @@
 
 Every change raises the patch number (`0.1.x`) and adds an entry here, newest first. The major and minor numbers change only when the owner declares a milestone; that entry's heading then ends with `- Milestone: <name>`. One version covers the whole repository: `packages/extension/extension.json` and every workspace `package.json` carry it, and the `.eext` file name includes it. `npm run check:version` checks this, and CI checks on pull requests that only the patch number went up (unless a milestone is declared).
 
+## [0.1.102] - 2026-11-29
+
+From Balazs: MOSI scores 67 because U12 “has no ground via”, while MISO beside it, using that same via, scores 100.
+
+- **One pin’s nearby top ground no longer hides the via.** The reference for the closure is a plane on another layer when one is within 4 mm of the pin. A scrap of ground on the pin’s own layer, closer in height, is not the reference. A via the ground pad already reaches, sitting on that plane, stays the closure even when the pin’s copper island does not connect to it. MOSI and MISO then close through the same via, and the “no ground via” flag is not raised.
+
 ## [0.1.101] - 2026-11-29
 
 From Balazs: MOSI scores 67 with the return drawn on the trace, and the chosen Run folder stays empty.
