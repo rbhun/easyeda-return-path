@@ -2,6 +2,14 @@
 
 Every change raises the patch number (`0.1.x`) and adds an entry here, newest first. The major and minor numbers change only when the owner declares a milestone; that entry's heading then ends with `- Milestone: <name>`. One version covers the whole repository: `packages/extension/extension.json` and every workspace `package.json` carry it, and the `.eext` file name includes it. `npm run check:version` checks this, and CI checks on pull requests that only the patch number went up (unless a milestone is declared).
 
+## [0.1.103] - 2026-11-29
+
+From Balazs: the Run folder he has used for days stayed empty. The check said the files could not be written, and the message was `could not write .../results/return-path_20261129-222643_9f5b1b7f.log`. The next check said nothing and wrote nothing. Choosing that folder again showed the same line.
+
+- **A save that comes back false is written again.** EasyEDA returns false when the file is already there and overwrite was not requested: the log is rewritten every run, and a run file whose first save was slow is saved again under the same name. That false was reported as “could not write” and the `.log` and `.results.json` were dropped. The save is now asked to overwrite, and a full path that is still refused is written as the folder plus the file name.
+- **Choosing the folder waits for the save already running.** A second save started on top of that one comes back false, so the files never appear.
+- **The next check says so too.** The folder question is once per session. A later check whose save is refused names the file instead of staying silent.
+
 ## [0.1.102] - 2026-11-29
 
 From Balazs: MOSI scores 67 because U12 “has no ground via”, while MISO beside it, using that same via, scores 100.

@@ -249,6 +249,63 @@ test('when getEdaPath fails and no Run folder is chosen, one question per sessio
 	assert.equal(mock.dialogs.filter(d => /could not be written/.test(d.prompt)).length, 1);
 });
 
+test('a save that comes back false is written again with overwrite, into the same folder', async () => {
+	const dir = '/Users/rbhun/Documents/Cursor/easyeda-return-path/easyeda-return-path/results';
+	const storage = new Map<string, unknown>([['runFolder', dir]]);
+	const mock = install({ fileSystem: 'allowed', storage }, d => (d.kind === 'confirm' ? false : d.dflt));
+	const fs = mock.eda.sys_FileSystem as Fs;
+	const save = fs.saveFileToFileSystem as (uri: string, data: Blob) => Promise<boolean>;
+	fs.getEdaPath = async () => '';
+	const calls: Array<{ uri: string; name?: string; force?: boolean }> = [];
+	fs.saveFileToFileSystem = async (uri: string, data: Blob, name?: string, force?: boolean) => {
+		calls.push({ uri, name, force });
+		// What Balazs's client did: the full path, with no overwrite flag, comes back false.
+		if (force !== true)
+			return false;
+		return save(name ? `${uri}${name}` : uri, data);
+	};
+	await ext.showReturnPath();
+	assert.equal(runs(mock.files, dir).length, 1);
+	assert.match(mock.files.get(`${dir}/returnpath-log.txt`) ?? '', /run files written: /);
+	assert.ok(calls.some(c => c.force === true));
+	assert.equal(mock.toasts.filter(t => /were not written/.test(t)).length, 0);
+	assert.equal(mock.dialogs.filter(d => /could not be written/.test(d.prompt)).length, 0);
+});
+
+test('a full path the file system refuses is written as the folder plus the file name', async () => {
+	const dir = '/Users/rbhun/Documents/Cursor/easyeda-return-path/easyeda-return-path/results';
+	const storage = new Map<string, unknown>([['runFolder', dir]]);
+	const mock = install({ fileSystem: 'allowed', storage }, d => (d.kind === 'confirm' ? false : d.dflt));
+	const fs = mock.eda.sys_FileSystem as Fs;
+	fs.getEdaPath = async () => '';
+	fs.saveFileToFileSystem = async (uri: string, data: Blob, name?: string, force?: boolean) => {
+		if (!name || !/[\\/]$/.test(uri) || force !== true)
+			return false;
+		mock.files.set(`${uri}${name}`, await data.text());
+		return true;
+	};
+	await ext.showReturnPath();
+	const [run] = runs(mock.files, dir);
+	assert.equal(run.results.command, 'HF check');
+	assert.match(mock.files.get(`${dir}/returnpath-log.txt`) ?? '', /run files written: /);
+	assert.equal(mock.toasts.filter(t => /were not written/.test(t)).length, 0);
+});
+
+test('a refused save is reported again on the next run, naming the file', async () => {
+	const storage = new Map<string, unknown>([['runFolder', CHOSEN]]);
+	const mock = install({ fileSystem: 'allowed', storage }, d => (d.kind === 'confirm' ? false : d.dflt));
+	const fs = mock.eda.sys_FileSystem as Fs;
+	fs.getEdaPath = async () => '';
+	fs.saveFileToFileSystem = async () => false;
+	await ext.showReturnPath();
+	await ext.showReturnPath();
+	const failed = mock.toasts.filter(t => /were not written/.test(t));
+	assert.equal(failed.length, 2);
+	assert.match(failed[0], /saveFileToFileSystem returned false for return-path_\d{8}-\d{6}_[0-9a-f]{8}\.log/);
+	assert.equal(mock.dialogs.filter(d => /could not be written/.test(d.prompt)).length, 1, 'the folder is asked for once');
+	assert.equal(runs(mock.files, CHOSEN).length, 0);
+});
+
 test('declining the question leaves the reason in Show Saved Log and does not ask again', async () => {
 	const mock = install({ fileSystem: 'allowed' }, d => (d.kind === 'confirm' ? false : d.dflt));
 	(mock.eda.sys_FileSystem as Fs).getEdaPath = async () => '';
