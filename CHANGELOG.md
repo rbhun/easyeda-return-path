@@ -10,6 +10,7 @@ From Balazs, on 0.1.106: OSC_IN still says X1 has no ground via (−60). BCLK sa
 - **The lead from the closure via up to the pin is the loop closing.** BCLK has no named driver, so that lead was measured as leaving the trace. It is the same lead a named driver already skips. A real offset along the trace is still scored.
 - **A supply loop is measured from the driver’s ground pin** when the trace does not land on that pad. That was reported as “supply loop unknown” and then dropped. The decap distance is what is shown instead.
 - **Marker alpha is 1.** The client reads alpha on a 0–1 scale, and 255 drew every line white, so changing the inner-return colour did nothing. RGB stays 0 or 255, and the inner return is blue unless another colour is chosen.
+- **The 28 Nov saves check the same three nets.** Both the `.epro` and the `.epro2` from that evening keep X1’s OSC_IN pad (about 2 × 5.5 mm). OSC_IN is 100 with the via beside that pad, OSC_OUT is 77 with decap C75 at 4.2 mm and no “supply loop unknown”, and BCLK is 100 with no extra loop.
 
 ## [0.1.107] - 2026-11-29
 

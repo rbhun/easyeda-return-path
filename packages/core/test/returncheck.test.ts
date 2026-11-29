@@ -422,6 +422,45 @@ test('dongle CS and RAD_RX match the check', { skip: !existsSync(DONGLE) }, asyn
 	assert.ok(!/U12/.test(gnd!.text));
 });
 
+const SAVED = [
+  '/cursor/stores/bc-01a2143d-9758-74db-861f-6707c9e39ded/internal/boards/PCB1.epro',
+  '/cursor/stores/bc-01a2143d-9758-74db-861f-6707c9e39ded/internal/boards/R-Com_dongle_2026-11-28-23-24.epro2',
+];
+
+test('saved dongle: OSC_IN, OSC_OUT and BCLK keep the scored return', { skip: !SAVED.some((f) => existsSync(f)) }, async () => {
+  const { loadBoard } = await import('../../cli/src/easyeda/load.js');
+  const present = SAVED.filter((f) => existsSync(f));
+  assert.ok(present.length > 0);
+  for (const file of present) {
+    const board = loadBoard(file);
+    const x1 = board.components.find((c) => c.designator === 'X1');
+    if (file.endsWith('.epro2')) {
+      const pins = board.pads.filter((p) => p.componentId === x1?.id).map((p) => p.pinName).sort();
+      assert.deepEqual(pins, ['OSC1', 'OSC2'], `${file}: saved symbol pin names`);
+    }
+    const oscPad = board.pads.find((p) => p.componentId === x1?.id && p.net === 'OSC_IN');
+    assert.ok(oscPad && oscPad.shape[0]?.length === 4, `${file}: X1 OSC_IN pad`);
+    const xs = oscPad!.shape[0].map((p) => p.x);
+    const ys = oscPad!.shape[0].map((p) => p.y);
+    const w = Math.max(...xs) - Math.min(...xs);
+    const h = Math.max(...ys) - Math.min(...ys);
+    assert.ok(w > 1.5 && w < 2.5 && h > 5 && h < 6, `${file}: saved pad is ${w.toFixed(2)} x ${h.toFixed(2)} mm`);
+
+    const oscIn = checkReturn(board, analyzeNet(board, 'OSC_IN', { drivers: ['X1'] }), { driver: 'X1', edge: 'fast', drive: 'push-pull' });
+    assert.equal(oscIn.score, 100, file);
+    assert.equal(oscIn.closures.map((c) => c.text).join(' '), 'X1 ground via is beside the pad');
+
+    const oscOut = checkReturn(board, analyzeNet(board, 'OSC_OUT', { drivers: ['U12'] }), { driver: 'U12', edge: 'fast', drive: 'push-pull' });
+    assert.equal(oscOut.score, 77, file);
+    assert.ok(!oscOut.closures.some((c) => /supply loop unknown/.test(c.text)), file);
+    assert.match(oscOut.closures.map((c) => c.text).join(' '), /decap C75 is 4\.2 mm/);
+
+    const bclk = checkReturn(board, analyzeNet(board, 'BCLK'), { edge: 'fast', drive: 'push-pull' });
+    assert.equal(bclk.score, 100, file);
+    assert.equal(bclk.excursions.length, 0, file);
+  }
+});
+
 test('dropCheck removes that net and a choke that no longer joins two nets', () => {
 	const { board, analysis } = bare([{ x: 0, y: 0 }, { x: 40, y: 0 }], [{ x: 0, y: 0 }, { x: 40, y: 0 }]);
 	const base = checkReturn(board, analysis, { edge: 'normal', drive: 'push-pull' });
