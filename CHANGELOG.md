@@ -2,6 +2,13 @@
 
 Every change raises the patch number (`0.1.x`) and adds an entry here, newest first. The major and minor numbers change only when the owner declares a milestone; that entry's heading then ends with `- Milestone: <name>`. One version covers the whole repository: `packages/extension/extension.json` and every workspace `package.json` carry it, and the `.eext` file name includes it. `npm run check:version` checks this, and CI checks on pull requests that only the patch number went up (unless a milestone is declared).
 
+## [0.1.101] - 2026-11-29
+
+From Balazs: MOSI scores 67 with the return drawn on the trace, and the chosen Run folder stays empty.
+
+- **A few covered via centers keep the computed fill.** One other-net center inside the copper (1 of 203), or eight of 1141, is a missing antipad hole. The fill is discarded only when it is also shifted by more than 0.5 mm and at least 5% of those centers sit in the copper. The solid outline is no longer used in place of a fill that is in the right place.
+- **A slow save no longer drops the run files.** The next save waits for the one still running, and a run whose write timed out is written when that save finishes. A toast names the `.results.json` path. The 67 on MOSI is unchanged: it is the one flag that U12 has no ground via on a ground pad (`round(100 / 1.5)`), not the copper under the trace.
+
 ## [0.1.100] - 2026-11-29
 
 From Balazs: a 14-net HF check should rank scores first, then he picks the bad nets and draws each trace. Scores-only was not saving time (it still ran the 3 mil solver) and there was no way to open one net's overlay afterwards.

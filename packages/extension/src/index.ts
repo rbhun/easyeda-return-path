@@ -120,7 +120,10 @@ async function recorded(command: string, title: string, fn: () => Promise<void>)
 		await guarded(title, fn);
 	}
 	finally {
-		if (!await endRun())
+		const path = await endRun();
+		if (path)
+			toast(t('Run files written to ${1}', path));
+		else
 			await offerRunFolder();
 	}
 }

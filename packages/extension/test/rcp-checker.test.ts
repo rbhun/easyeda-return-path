@@ -340,6 +340,36 @@ test('Item 3: reference ground defaults to driver ground pin, flags domain_cross
   assert.match(gndCrossings[0].detail, /GND/);
 });
 
+test('one covered via center does not mark an aligned fill misplaced', () => {
+  const outline = [rect(50, 40, 100, 80)];
+  // 0.15 mm of shift, and one other-net center left inside the copper: the 1-of-203 case.
+  let fill: Paths = [rect(50.15, 40, 100, 80)];
+  const vias: Via[] = [];
+  for (let i = 0; i < 203; i++) {
+    const at = { x: 8 + (i % 20) * 4.2, y: 10 + Math.floor(i / 20) * 6 };
+    vias.push({ id: `v${i}`, net: 'SIG', at, drill: 0.2, diameter: 0.45, stitching: false });
+    if (i !== 0)
+      fill = difference(fill, [circle(at, 0.35)]);
+  }
+  const fit = assessPourFillAlignment(outline, [], fill, 2, 'GND', vias, []);
+  assert.equal(fit.shortedObstacles, 1, fit.reason);
+  assert.ok(fit.totalOtherObstacles >= 200, `centers ${fit.totalOtherObstacles}`);
+  assert.equal(fit.misplaced, false, fit.reason);
+});
+
+test('a shifted fill that covers many other-net centers is misplaced', () => {
+  const outline = [rect(50, 40, 100, 80)];
+  // Centre moved 0.6 mm, but the fill stays inside the 0.5 mm protrusion limit, so only the antipads can catch it.
+  const fill = [rect(50.6, 40, 99, 80)];
+  const vias: Via[] = [];
+  for (let i = 0; i < 40; i++)
+    vias.push({ id: `v${i}`, net: 'SIG', at: { x: 12 + (i % 10) * 7, y: 16 + Math.floor(i / 10) * 12 }, drill: 0.2, diameter: 0.45, stitching: false });
+  const fit = assessPourFillAlignment(outline, [], fill, 2, 'GND', vias, []);
+  assert.ok((fit.shortedObstacles ?? 0) >= 4, `shorted ${fit.shortedObstacles}`);
+  assert.equal(fit.misplaced, true, fit.reason);
+  assert.match(fit.reason ?? '', /antipads/);
+});
+
 test('0.1.98: assessPourFillAlignment ignores a footprint-sized board outline that would invent a huge protrusion', () => {
   const pourOutline = [rect(60, 40, 124, 80)]; // ~board-sized pour
   const fill = [rect(59, 40, 118, 74)]; // inset a few mm — not protruding
