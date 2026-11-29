@@ -40,7 +40,7 @@ import {
   type Track,
   type Via,
 } from '@returnpath/core';
-import { outlineCovers, outlineFromSource } from '../eda-board.js';
+import { antipadsMisaligned, outlineCovers, outlineFromSource } from '../eda-board.js';
 import { log, writeRunArtifact } from '../runner.js';
 import {
   POUR_OFFSET_THRESHOLD_MM,
@@ -678,10 +678,7 @@ function fitFillToOutline(
   } else if (outsideFraction > 0.05) {
     misplaced = true;
     reason = `${Math.round(outsideFraction * 100)}% of computed fill area lies outside its pour/board outline`;
-  } else if (
-    shortedObstacles >= 2 ||
-    (shortedObstacles >= 1 && (protrusionMm > 0.1 || shiftDistMm > POUR_OFFSET_THRESHOLD_MM))
-  ) {
+  } else if (antipadsMisaligned(shortedObstacles, totalOtherObstacles, shiftDistMm)) {
     misplaced = true;
     reason = `computed fill covers ${shortedObstacles}/${totalOtherObstacles} other-net via/pad centers inside outline (antipads misaligned)`;
   }

@@ -180,6 +180,40 @@ test('a save slower than the storage limit still writes the log, the run files a
 	assert.equal(mock.logs.filter(l => /file writes are off for this session/.test(l.message)).length, 0);
 });
 
+test('a save that outlives its wait still writes the run files once it finishes', async () => {
+	const storage = new Map<string, unknown>([['runFolder', CHOSEN]]);
+	const mock = install({ fileSystem: 'allowed', storage }, d => (d.kind === 'confirm' ? false : d.dflt));
+	const fs = mock.eda.sys_FileSystem as Fs;
+	const save = fs.saveFileToFileSystem as (uri: string, data: Blob) => Promise<boolean>;
+	fs.getEdaPath = async () => '';
+	let held = false;
+	fs.saveFileToFileSystem = async (uri: string, data: Blob) => {
+		if (!held) {
+			held = true;
+			await new Promise(r => setTimeout(r, 90));
+		}
+		return save(uri, data);
+	};
+	const prev = { ms: runner.saveTimeouts.ms, fileMs: runner.saveTimeouts.fileMs };
+	runner.saveTimeouts.ms = 20;
+	runner.saveTimeouts.fileMs = 40;
+	try {
+		runner.beginRun('HF check');
+		runner.recordResult('net', 'MOSI');
+		const path = await runner.endRun();
+		if (!path)
+			await new Promise(r => setTimeout(r, 250));
+	}
+	finally {
+		runner.saveTimeouts.ms = prev.ms;
+		runner.saveTimeouts.fileMs = prev.fileMs;
+	}
+	const written = runs(mock.files, CHOSEN);
+	assert.equal(written.length, 1);
+	assert.equal(written[0].results.net, 'MOSI');
+	assert.equal(mock.dialogs.filter(d => /could not be written/.test(d.prompt)).length, 0);
+});
+
 test('when getEdaPath fails, the run files and the log file go to the chosen Run folder', async () => {
 	const storage = new Map<string, unknown>([['runFolder', CHOSEN]]);
 	const mock = install({ fileSystem: 'allowed', storage }, d => (d.kind === 'confirm' ? false : d.dflt));

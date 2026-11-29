@@ -55,6 +55,17 @@ const NO_PLANES = 8;
 
 export { assumedDielectricsMm };
 
+/**
+ * A computed fill is sitting on the antipads only when it is shifted and it covers a real share of
+ * the other-net via and pad centers. One or a few covered centers is a missing hole. Discarding the
+ * fill and using the solid outline hides the copper that is actually there (1 of 203 is not a shift).
+ */
+export function antipadsMisaligned(shorted: number, total: number, shiftMm: number): boolean {
+	if (!(total > 0) || shorted < 4 || !(shiftMm > 0.5))
+		return false;
+	return shorted / total >= 0.05;
+}
+
 /** API data coordinates are mil, Y up, which is what the file parser assumes too. */
 const conv = (x: number, y: number): Pt => ({ x: x * MIL, y: y * MIL });
 
@@ -1088,7 +1099,7 @@ export async function readBoard(): Promise<Board> {
 				? `computed fill protrudes ${protrusion.toFixed(2)} mm outside its pour/board outline`
 				: outsideFraction > 0.05
 					? `${Math.round(outsideFraction * 100)}% of computed fill area lies outside its pour/board outline`
-					: (shorted >= 2 || (shorted >= 1 && (protrusion > 0.1 || shiftDist > 0.5)))
+					: antipadsMisaligned(shorted, otherCount, shiftDist)
 						? `computed fill covers ${shorted}/${otherCount} other-net via/pad centers (antipads misaligned)`
 						: undefined;
 		return { protrusion, reason };

@@ -191,6 +191,7 @@ let notedSlow = false;
 async function exclusive<T>(what: string, op: () => Promise<T> | T | undefined): Promise<T | undefined> {
 	// Reaching here with a call still running means the previous one already used up its wait.
 	// Starting another saveFileToFileSystem on top of it never returns, so fail this one at once.
+	// The run text is kept and written when that call finishes (see endRun).
 	if (inFlight) {
 		if (!notedSlow) {
 			notedSlow = true;
@@ -498,8 +499,9 @@ async function writeRunFiles(dir: string, base: string, logText: string, results
 	};
 	await write(`${base}.log`, logText, 'text/plain');
 	await write(`${base}.results.json`, resultsText, 'application/json');
+	const path = `${dir}${sep}${base}.results.json`;
 	log(`run files written: ${dir}${sep}${base}.log, .results.json`);
-	return `${dir}${sep}${base}.results.json`;
+	return path;
 }
 
 /** Writes the files of the last run that had no folder, now that there may be one; returns the results path. */
@@ -516,7 +518,9 @@ export async function writeUnwrittenRun(): Promise<string | null> {
 		return path;
 	}
 	catch (e) {
-		log(`run files not written to ${folder.dir}: ${message(e)}`, 'warn');
+		const why = message(e);
+		log(`run files not written to ${folder.dir}: ${why}`, 'warn');
+		toast(t('Run files were not written to ${1}: ${2}', folder.dir, why));
 		return null;
 	}
 	finally {
@@ -562,7 +566,19 @@ export async function endRun(): Promise<string | null> {
 			return await writeRunFiles(folder.dir, run.base, logText, resultsText);
 		}
 		catch (e) {
-			log(`run files not written to ${folder.dir}: ${message(e)}`, 'warn');
+			const why = message(e);
+			log(`run files not written to ${folder.dir}: ${why}`, 'warn');
+			const pending = inFlight;
+			unwritten = { base: run.base, log: logText, results: resultsText, reason: `${folder.dir}: ${why}`, askable: !pending };
+			const retry = () => { void writeUnwrittenRun(); };
+			if (pending) {
+				log(`run files will be written to ${folder.dir} when the current save finishes`, 'warn');
+				toast(t('Run files are still saving to ${1}. They appear when that save finishes.', folder.dir));
+				void pending.finally(retry);
+			}
+			else if (e instanceof TimedOut) {
+				retry();
+			}
 			return null;
 		}
 	}
