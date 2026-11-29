@@ -2,6 +2,12 @@
 
 Every change raises the patch number (`0.1.x`) and adds an entry here, newest first. The major and minor numbers change only when the owner declares a milestone; that entry's heading then ends with `- Milestone: <name>`. One version covers the whole repository: `packages/extension/extension.json` and every workspace `package.json` carry it, and the `.eext` file name includes it. `npm run check:version` checks this, and CI checks on pull requests that only the patch number went up (unless a milestone is declared).
 
+## [0.1.107] - 2026-11-29
+
+From Balazs: 0.1.103, Run folder `/Users/rbhun/Downloads`. The EasyEDA log at 23:26 said the run files were not written, and the log file was disabled, both with `Cannot read properties of undefined (reading 'extensionUuid')`. `getEdaPath` was empty, so the log was aimed at that same folder.
+
+- **The save runs on the file-system object.** The write was called as a bare function, so inside EasyEDA `this` was unset and reading `extensionUuid` threw before any byte was written. The `.log`, the `.results.json`, and `returnpath-log.txt` now go into the chosen folder. An empty `getEdaPath` still sends the log file there.
+
 ## [0.1.106] - 2026-11-29
 
 From Balazs: OSC_IN still says X1 has no ground via, though the crystal is surrounded by them and the closest is 100 mil off the large pad. OSC_OUT says U12’s ground via is 5.9 mm from the pin and to add one within 1 mm. BCLK says the return detours around WCLK, though the return follows BCLK’s own jog.
