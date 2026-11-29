@@ -27,6 +27,7 @@ type Api = {
 		getEdaPath?: () => Promise<string>;
 		createDirectoryInFileSystem?: (p: string) => Promise<boolean>;
 		saveFileToFileSystem?: (uri: string, data: Blob, name?: string, force?: boolean) => Promise<boolean>;
+		deleteFileInFileSystem?: (uri: string, force?: boolean) => Promise<boolean>;
 		saveFile?: (data: Blob, name?: string) => Promise<void>;
 	};
 };
@@ -229,9 +230,11 @@ type SaveCall = (uri: string, data: Blob, name?: string, force?: boolean) => Pro
  * is set and the file is not already there, so a brand-new run log never appeared.
  * A file that is already there (the log, rewritten every run) is written again with overwrite.
  * Each of those is tried as a full path and as the folder plus the file name.
- * A path outside the project directories returns false either way. The same bytes then go through
- * saveFile, the download / Electron save, which is not limited to those directories, aimed at the
- * chosen path.
+ * When overwrite still comes back false, the file is removed and written again as a new file.
+ * A path outside the project directories returns false either way. The same bytes are then written
+ * to that path by the desktop client's own filesystem. saveFile is not used here: it is the
+ * download save, and a full path is taken as a file name (`/` becomes `_`), so every flush asked
+ * to replace `_Users_rbhun_Downloads_returnpath-log.txt`.
  */
 async function putFile(dir: string, name: string, blob: Blob): Promise<void> {
 	const fs = api().sys_FileSystem;
@@ -251,36 +254,92 @@ async function putFile(dir: string, name: string, blob: Blob): Promise<void> {
 		[folder, name, true],
 	];
 	let why = `saveFileToFileSystem returned false for ${name}`;
-	for (const [uri, fileName, force] of tries) {
+	const once = async (uri: string, fileName: string | undefined, force: boolean | undefined) => {
 		try {
 			const ok = force === undefined
 				? await save.call(fs, uri, file, fileName)
 				: await save.call(fs, uri, file, fileName, force);
-			if (ok)
-				return;
+			return ok === true;
 		}
 		catch (e) {
 			if (e instanceof TimedOut)
 				throw e;
 			const text = message(e);
 			why = !text || text === 'could not write' ? `could not write ${name}` : text;
+			return false;
 		}
-	}
-	const download = fs.saveFile;
-	if (download) {
-		try {
-			await download.call(fs, file, path);
+	};
+	for (const [uri, fileName, force] of tries) {
+		if (await once(uri, fileName, force))
 			return;
+	}
+	// The file is already there and this client will not overwrite it. Remove it and write it
+	// as a new file, which needs no overwrite flag and asks no question.
+	const remove = fs.deleteFileInFileSystem;
+	if (remove) {
+		try {
+			if (await remove.call(fs, path) === true) {
+				if (await once(path, undefined, undefined) || await once(folder, name, undefined))
+					return;
+			}
 		}
 		catch (e) {
 			if (e instanceof TimedOut)
 				throw e;
-			const text = message(e);
-			if (text && text !== 'could not write')
-				why = text;
 		}
 	}
+	try {
+		if (await writeOnDisk(dir, name, file))
+			return;
+	}
+	catch (e) {
+		if (e instanceof TimedOut)
+			throw e;
+		const text = message(e);
+		if (text)
+			why = text;
+	}
 	throw new Error(why);
+}
+
+type HostFs = { promises: { mkdir(path: string, opts: { recursive: boolean }): Promise<unknown>; writeFile(path: string, data: Uint8Array): Promise<unknown> } };
+type HostPath = { join(dir: string, name: string): string; dirname(path: string): string };
+
+/** Node's filesystem, only inside the desktop client. The tests run in Node and must not write the disk. */
+function hostModule(id: string): unknown {
+	const g = globalThis as {
+		process?: { versions?: { electron?: string }; getBuiltinModule?: (name: string) => unknown };
+		require?: (name: string) => unknown;
+	};
+	if (!g.process?.versions?.electron)
+		return undefined;
+	try {
+		if (typeof g.require === 'function') {
+			const mod = g.require(id);
+			if (mod)
+				return mod;
+		}
+	}
+	catch { /* the extension host has no require */ }
+	try {
+		const builtin = g.process.getBuiltinModule?.(id);
+		if (builtin)
+			return builtin;
+	}
+	catch { /* not a builtin in this client */ }
+	return undefined;
+}
+
+/** Writes `dir/name` with the desktop filesystem. No dialog. False when that filesystem is not there. */
+async function writeOnDisk(dir: string, name: string, blob: Blob): Promise<boolean> {
+	const fs = (hostModule('node:fs') ?? hostModule('fs')) as HostFs | undefined;
+	const path = (hostModule('node:path') ?? hostModule('path')) as HostPath | undefined;
+	if (!fs?.promises?.writeFile || !path?.join || !path.dirname)
+		return false;
+	const target = path.join(dir, name);
+	await fs.promises.mkdir(path.dirname(target), { recursive: true });
+	await fs.promises.writeFile(target, new Uint8Array(await blob.arrayBuffer()));
+	return true;
 }
 
 async function resolveLogPath(): Promise<string | null> {
