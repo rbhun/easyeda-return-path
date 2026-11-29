@@ -102,7 +102,7 @@
 	"No board info for ${1} yet: the file has the column headers only.": "${1} 还没有电路板信息：文件只有列标题。",
 	"Board info of ${1} saved as ${2}.": "${1} 的电路板信息已保存为 ${2}。",
 	"board info": "电路板信息",
-	"Nets to check and each one's speed (bit rate or clock frequency), prefilled from the board info or with the usual speed of its kind. Tick several, or Select all. More than ${1} nets: scores only, worst to best. The speed sets the edge time, which decides whether the trace acts as a transmission line. Recognised data lines come first; the selected nets are ticked. A speed you change is saved to the board info.": "要检查的网络及各自的速率（比特率或时钟频率），按电路板信息预填，否则为该类型的常用速率。可勾选多个，或全选。超过 ${1} 个网络时只显示评分，从差到好。速率决定边沿时间，进而决定走线是否表现为传输线。已识别的数据线排在前面；所选网络已勾选。你修改的速率会保存到电路板信息。",
+	"Nets to check and each one's speed (bit rate or clock frequency), prefilled from the board info or with the usual speed of its kind. Tick several, or Select all. More than ${1} nets: you then choose scores only (faster, coarser grid; Trace in the panel draws one net) or a full check. The speed sets the edge time, which decides whether the trace acts as a transmission line. Recognised data lines come first; the selected nets are ticked. A speed you change is saved to the board info.": "要检查的网络及各自的速率（比特率或时钟频率），按电路板信息预填，否则为该类型的常用速率。可勾选多个，或全选。超过 ${1} 个网络时接着选择仅评分（更快、更粗网格；在面板点 Trace 绘制一条）或完整检查。速率决定边沿时间，进而决定走线是否表现为传输线。已识别的数据线排在前面；所选网络已勾选。你修改的速率会保存到电路板信息。",
 	"kind ${1}": "类型 ${1}",
 	"diff partner ${1}": "差分对 ${1}",
 	"intended reference ${1}": "预定参考 ${1}",
@@ -148,5 +148,10 @@
 	"timed out": "超时",
 	"Checked ${1} net(s): ${2} completed, ${3} timed out or failed.": "已检查 ${1} 个网络：${2} 个完成，${3} 个超时或失败。",
 	"Cancelled before the remaining nets ran.": "已取消，其余网络未运行。",
-	"Cancelled after ${1} of ${2} nets.": "已在 ${2} 个网络中的 ${1} 个之后取消。"
+	"Cancelled after ${1} of ${2} nets.": "已在 ${2} 个网络中的 ${1} 个之后取消。",
+	"Show trace": "显示走线",
+	"No saved score for ${1}. Run HF check first.": "没有 ${1} 的已存评分。请先运行 HF 检查。",
+	"${1} nets. Scores only ranks them with a coarser grid and no overlay; that is the faster check. Trace on a score in the panel then draws one net. A full check solves each return path as usual (up to 60 s each) and draws the last one.": "${1} 个网络。仅评分用更粗的网格排序且不画叠加层，这是更快的检查。之后可在面板的评分上点 Trace 绘制一条。完整检查按通常方式求解每条回流路径（每个最多 60 秒）并绘制最后一条。",
+	"Scores only (faster, coarser grid, no overlay)": "仅评分（更快、更粗网格、无叠加层）",
+	"Full check (usual solver, overlay on the last net)": "完整检查（通常求解，在最后一条网络上绘制叠加层）"
 }

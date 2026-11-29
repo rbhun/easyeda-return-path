@@ -161,7 +161,14 @@ test('more than ten nets: scores only, worst to best, no findings text', async (
 	});
 	(globalThis as Record<string, unknown>).eda = mock.eda;
 	await ext.showReturnPath();
-	assert.ok(mock.logs.some(l => /11 nets \(scores only\)/.test(l.message)));
+	const how = mock.wizardPages.find(p => /Scores only ranks them/.test(p.prompt));
+	assert.ok(how, 'ask scores-only vs full after the net list');
+	assert.equal(how!.kind, 'select');
+	assert.equal(how!.value, 'scores', 'scores only is the default');
+	const askLog = mock.logs.findIndex(l => /Scores only ranks them/.test(l.message));
+	const startLog = mock.logs.findIndex(l => /11 nets \(scores only/.test(l.message));
+	assert.ok(askLog >= 0 && startLog > askLog, 'the scores-only question is answered before the solver starts');
+	assert.ok(mock.logs.some(l => /11 nets \(scores only, 12 mil grid\)/.test(l.message)));
 	const lines = mock.messages[0].split('\n');
 	assert.match(lines[0], /^Return paths: \d+\/100/);
 	const scored = lines.slice(1).filter(l => /^S\d+: \d+\/100 /.test(l));
@@ -218,7 +225,7 @@ test('Selected trace with more than ten nets: scores only, worst to best', async
 	const mock = createMockEda(b, names);
 	(globalThis as Record<string, unknown>).eda = mock.eda;
 	await ext.showForSelectedTrace();
-	assert.ok(mock.logs.some(l => /11 nets \(scores only\)/.test(l.message)));
+	assert.ok(mock.logs.some(l => /11 nets \(scores only, 12 mil grid\)/.test(l.message)));
 	const lines = mock.messages[0].split('\n');
 	assert.match(lines[0], /^Return paths: \d+\/100/);
 	const scored = lines.slice(1).filter(l => /^S\d+: \d+\/100 /.test(l));
@@ -227,6 +234,66 @@ test('Selected trace with more than ten nets: scores only, worst to best', async
 	assert.deepEqual(scores, [...scores].sort((a, b) => a - b), 'worst to best');
 	assert.ok(!lines.some(l => /finding\(s\)/.test(l)));
 	assert.equal(mock.markers.length, 0);
+});
+
+test('Trace on a scores-only result draws that net at the usual grid', async () => {
+	const b = demoBoard();
+	const names: string[] = [];
+	for (let i = 0; i < 11; i++) {
+		const net = `S${i}`;
+		names.push(net);
+		b.nets.push(net);
+		const y = 5 + i * 0.5;
+		b.tracks.push({ id: `t-${net}`, net, layer: b.stackup.copper[0].id, a: { x: 2, y }, b: { x: 20, y }, width: 0.2 });
+		b.pads.push(
+			{ id: `a-${net}`, net, layer: b.stackup.copper[0].id, number: '1', at: { x: 2, y }, shape: [], holeDiameter: 0, componentId: 'u1', pinName: 'OUT' },
+			{ id: `b-${net}`, net, layer: b.stackup.copper[0].id, number: '1', at: { x: 20, y }, shape: [], holeDiameter: 0, componentId: 'u2', pinName: 'IN' },
+		);
+	}
+	const mock = createMockEda(b, 'S0', [], (d) => {
+		if (d.kind === 'nets')
+			return names.flatMap(n => [n, String(16e6)]);
+		return d.dflt;
+	});
+	(globalThis as Record<string, unknown>).eda = mock.eda;
+	await ext.showReturnPath();
+	assert.equal(mock.markers.length, 0, 'ranking pass draws no overlay');
+	const html = readFileSync(new URL('../iframe/index.html', import.meta.url), 'utf8');
+	assert.match(html, /cmd: 'showTrace'/);
+	mock.panelSend({ cmd: 'hello' });
+	mock.panelSend({ cmd: 'showTrace', net: 'S0' });
+	for (let i = 0; i < 400 && mock.markers.length === 0; i++)
+		await new Promise(r => setTimeout(r, 25));
+	assert.ok(mock.markers.length > 0, 'Trace draws the chosen net');
+	assert.ok(mock.logs.some(l => /Show trace: S0/.test(l.message)));
+});
+
+test('HF check more than ten nets: choosing full check skips scores-only', async () => {
+	const b = demoBoard();
+	const names: string[] = [];
+	for (let i = 0; i < 11; i++) {
+		const net = `S${i}`;
+		names.push(net);
+		b.nets.push(net);
+		const y = 5 + i * 0.5;
+		b.tracks.push({ id: `t-${net}`, net, layer: b.stackup.copper[0].id, a: { x: 2, y }, b: { x: 20, y }, width: 0.2 });
+		b.pads.push(
+			{ id: `a-${net}`, net, layer: b.stackup.copper[0].id, number: '1', at: { x: 2, y }, shape: [], holeDiameter: 0, componentId: 'u1', pinName: 'OUT' },
+			{ id: `b-${net}`, net, layer: b.stackup.copper[0].id, number: '1', at: { x: 20, y }, shape: [], holeDiameter: 0, componentId: 'u2', pinName: 'IN' },
+		);
+	}
+	const mock = createMockEda(b, 'S0', [], (d) => {
+		if (d.kind === 'nets')
+			return names.flatMap(n => [n, String(16e6)]);
+		if (d.kind === 'select' && /Scores only ranks them/.test(d.prompt))
+			return 'full';
+		return d.dflt;
+	});
+	(globalThis as Record<string, unknown>).eda = mock.eda;
+	await ext.showReturnPath();
+	assert.ok(mock.logs.some(l => /HF check: 11 nets$/.test(l.message)));
+	assert.ok(!mock.logs.some(l => /HF check: 11 nets \(scores only/.test(l.message)));
+	assert.ok(mock.markers.length > 0, 'full check draws the last net');
 });
 
 test('HF multi-net batch continues after a per-net time budget and reports timed-out nets', async () => {
@@ -253,7 +320,7 @@ test('HF multi-net batch continues after a per-net time budget and reports timed
 		});
 		(globalThis as Record<string, unknown>).eda = mock.eda;
 		await ext.showReturnPath();
-		assert.ok(mock.logs.some(l => /14 nets \(scores only\)/.test(l.message)));
+		assert.ok(mock.logs.some(l => /14 nets \(scores only, 12 mil grid\)/.test(l.message)));
 		assert.ok(mock.messages.length >= 1, 'batch still reports a result after timeouts');
 		const text = mock.messages[0];
 		assert.match(text, /Checked 14 net\(s\): 0 completed, 14 timed out or failed/);

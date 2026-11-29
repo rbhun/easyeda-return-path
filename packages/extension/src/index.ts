@@ -21,8 +21,10 @@ import { t } from './i18n';
 
 /** Per-net HF solver time budget. Exported so tests can shorten it. */
 export const hfTimeouts = { budgetMs: 60_000 };
-/** Above this many nets in one HF check, only the scores are shown (worst to best), not the detailed findings. */
+/** Above this many nets in one HF check, ask scores-only vs full before solving. */
 const HF_SCORES_ONLY_ABOVE = 10;
+/** Coarser return raster for scores-only batches (12 mil vs the usual 3 mil). */
+const HF_SCORES_GRID_MM = 12 * 0.0254;
 const DC_BUDGET_MS = 120_000;
 
 // eslint-disable-next-line unused-imports/no-unused-vars
@@ -143,7 +145,7 @@ export async function showForSelectedTrace(): Promise<void> {
 /**
  * HF check: pick the net (recognised data lines first) and its speed. With fromSelection (the panel's
  * Selected trace), every selected signal net is checked at the usual speed of its kind (more than ten:
- * scores only, as in the HF multi-select); a lone power rail goes to the DC check without asking.
+ * scores only, coarser grid; Trace in the panel draws one net); a lone power rail goes to the DC check without asking.
  */
 export async function runReturnPath(ask: Ask, fromSelection = false): Promise<void> {
 	const title = t('Return path');
@@ -184,22 +186,38 @@ export async function runReturnPath(ask: Ask, fromSelection = false): Promise<vo
 		}
 		const bi = await boardInfo();
 		type PickRun = { net: string; hz: number; prefilledHz: number; drivers: string[]; answered?: NetInfo['driver'] };
-		const picks = await withBack(loggedAsk(ask), async (a): Promise<PickRun[] | undefined> => {
-			const chosen = await chooseNet(board, selected, a, bi.info);
-			if (!chosen?.length)
+		const chosen = await withBack(loggedAsk(ask), async (a): Promise<{ picks: PickRun[]; scoresOnly: boolean } | undefined> => {
+			const nets = await chooseNet(board, selected, a, bi.info);
+			if (!nets?.length)
 				return undefined;
-			if (chosen.length === 1) {
-				const first = chosen[0];
+			if (nets.length === 1) {
+				const first = nets[0];
 				const d = await chooseDrivers(board, first.net, a, bi.info);
-				return [{ ...first, drivers: d.drivers, answered: d.answered }];
+				return { picks: [{ ...first, drivers: d.drivers, answered: d.answered }], scoresOnly: false };
+			}
+			let scoresOnly = nets.length > HF_SCORES_ONLY_ABOVE;
+			if (nets.length > HF_SCORES_ONLY_ABOVE) {
+				const how = await a.select(
+					t('HF check'),
+					t('${1} nets. Scores only ranks them with a coarser grid and no overlay; that is the faster check. Trace on a score in the panel then draws one net. A full check solves each return path as usual (up to 60 s each) and draws the last one.', String(nets.length)),
+					[
+						{ value: 'scores', label: t('Scores only (faster, coarser grid, no overlay)') },
+						{ value: 'full', label: t('Full check (usual solver, overlay on the last net)') },
+					],
+					'scores',
+				);
+				if (!how)
+					return undefined;
+				scoresOnly = how === 'scores';
 			}
 			// Several nets: use board-info / guessed drivers; do not ask once per net.
-			return chosen.map(c => ({ ...c, drivers: driversQuiet(board, c.net, bi.info) }));
+			return { picks: nets.map(c => ({ ...c, drivers: driversQuiet(board, c.net, bi.info) })), scoresOnly };
 		});
-		if (!picks?.length) {
+		if (!chosen?.picks.length) {
 			recordResult('outcome', 'no net chosen');
 			return;
 		}
+		const picks = chosen.picks;
 		let info = bi.info;
 		for (const p of picks) {
 			const patch: Partial<NetInfo> = {
@@ -217,13 +235,13 @@ export async function runReturnPath(ask: Ask, fromSelection = false): Promise<vo
 			return;
 		}
 		await ask.close();
-		await hfBatch(picks.map(p => ({ net: p.net, hz: p.hz, drivers: p.drivers })), board, info);
+		await hfBatch(picks.map(p => ({ net: p.net, hz: p.hz, drivers: p.drivers })), board, info, { scoresOnly: chosen.scoresOnly });
 	}).finally(ask.close);
 }
 
 /**
- * Selected trace with several nets on the canvas: every HF-applicable one at its usual speed, same
- * scores-only rule as ticking more than ten in the HF check. A selection of only rails/grounds
+ * Selected trace with several nets on the canvas: every HF-applicable one at its usual speed. More
+ * than ten uses scores only and the coarser grid, without a question. A selection of only rails/grounds
  * falls through to the first net's usual Selected-trace path.
  */
 async function selectedTraceBatch(selected: string[], ask: Ask): Promise<void> {
@@ -246,7 +264,7 @@ async function selectedTraceBatch(selected: string[], ask: Ask): Promise<void> {
 		return { net, hz, drivers: driversQuiet(board, net, bi.info) };
 	});
 	await ask.close();
-	await hfBatch(picks, board, bi.info);
+	await hfBatch(picks, board, bi.info, { scoresOnly: picks.length > HF_SCORES_ONLY_ABOVE });
 }
 
 /** Drivers from the board info or a confident guess; empty when neither settles it (no dialog). */
@@ -278,7 +296,7 @@ function infoLabel(n: NetInfo | undefined, kind: SignalKind | undefined): string
 /**
  * Lists the signal nets, recognised data lines first, each with its speeds and the usual one for its
  * kind preselected. Board info wins: its kind, protocol and speed are used, and nets it calls power
- * or ground are left out. Several nets may be ticked (Select all); more than ten yield scores only.
+ * or ground are left out. Several nets may be ticked (Select all); more than ten then ask scores only vs a full check.
  */
 async function chooseNet(board: Board, selected: string[], ask: Ask, info: BoardInfo): Promise<{ net: string; hz: number; prefilledHz: number }[] | undefined> {
 	const title = t('HF check');
@@ -307,19 +325,18 @@ async function chooseNet(board: Board, selected: string[], ask: Ask, info: Board
 		};
 	});
 	const dflt = cands.filter(c => selected.some(s => sameNet(c.net, s))).map(c => c.net);
-	const picked = await ask.netSpeed(title, t('Nets to check and each one\'s speed (bit rate or clock frequency), prefilled from the board info or with the usual speed of its kind. Tick several, or Select all. More than ${1} nets: scores only, worst to best. The speed sets the edge time, which decides whether the trace acts as a transmission line. Recognised data lines come first; the selected nets are ticked. A speed you change is saved to the board info.', String(HF_SCORES_ONLY_ABOVE)), options, dflt.length ? dflt : cands[0].net);
+	const picked = await ask.netSpeed(title, t('Nets to check and each one\'s speed (bit rate or clock frequency), prefilled from the board info or with the usual speed of its kind. Tick several, or Select all. More than ${1} nets: you then choose scores only (faster, coarser grid; Trace in the panel draws one net) or a full check. The speed sets the edge time, which decides whether the trace acts as a transmission line. Recognised data lines come first; the selected nets are ticked. A speed you change is saved to the board info.', String(HF_SCORES_ONLY_ABOVE)), options, dflt.length ? dflt : cands[0].net);
 	return picked?.map(p => ({ ...p, prefilledHz: prefill.get(p.net)! }));
 }
 
 /**
- * Runs an HF check for each pick. Up to ${HF_SCORES_ONLY_ABOVE} nets keep the usual score cards and
- * findings; above that only the scores are shown, worst to best, with no overlay.
- * A single net that hits the time budget or fails does not abort the rest of the batch.
+ * Runs an HF check for each pick. Scores-only skips the overlay, uses a coarser return grid, and
+ * lists scores worst to best. A single net that hits the time budget or fails does not abort the rest.
  */
-async function hfBatch(picks: { net: string; hz: number; drivers: string[] }[], board: Board, info: BoardInfo): Promise<void> {
+async function hfBatch(picks: { net: string; hz: number; drivers: string[] }[], board: Board, info: BoardInfo, opts: { scoresOnly: boolean }): Promise<void> {
 	const title = t('Return path');
-	const scoresOnly = picks.length > HF_SCORES_ONLY_ABOVE;
-	log(`HF check: ${picks.length} nets${scoresOnly ? ' (scores only)' : ''}`);
+	const { scoresOnly } = opts;
+	log(`HF check: ${picks.length} nets${scoresOnly ? ` (scores only, ${Math.round(HF_SCORES_GRID_MM / 0.0254)} mil grid)` : ''}`);
 	recordResult('nets', picks.map(p => p.net));
 	let last: { net: string; analysisLines: string[]; score: CheckView } | undefined;
 	const failed: { net: string; reason: string }[] = [];
@@ -337,6 +354,7 @@ async function hfBatch(picks: { net: string; hz: number; drivers: string[] }[], 
 				draw,
 				timeBudgetMs: hfTimeouts.budgetMs,
 				rememberRun: i === picks.length - 1,
+				returnGridMm: scoresOnly ? HF_SCORES_GRID_MM : undefined,
 			});
 			last = { net: p.net, analysisLines: out.lines, score: out.score };
 			completed++;
@@ -429,6 +447,36 @@ async function hfFor(net: string, ask: Ask, opts: { drivers?: string[]; hz?: num
 	await report(title, out.lines, { score: out.score });
 }
 
+/** Full 3 mil overlay for one net from a saved score (the ranking pass does not draw). */
+async function showTraceFor(net: string): Promise<void> {
+	const title = t('Return path');
+	await recorded('Show trace', title, async () => {
+		const check = readChecks().find(c => sameNet(c.net, net));
+		if (!check) {
+			eda.sys_Dialog.showInformationMessage(t('No saved score for ${1}. Run HF check first.', net), title);
+			return;
+		}
+		const board = await timed('read board', readBoard, boardSizes);
+		await addPinNames(board);
+		net = resolveNet(board, net);
+		recordResult('net', net);
+		recordResult('board', boardSizes(board));
+		const bi = await boardInfo();
+		const drivers = check.driver ? [check.driver] : driversQuiet(board, net, bi.info);
+		const known = netInfo(bi.info, net);
+		log(`Show trace: ${net}`);
+		const out = await executeHfAnalysis(board, net, {
+			drivers,
+			hz: known?.speedHz,
+			info: bi.info,
+			draw: true,
+			timeBudgetMs: hfTimeouts.budgetMs,
+			rememberRun: true,
+		});
+		await report(title, out.lines, { score: out.score });
+	});
+}
+
 const CHECKS_KEY = 'hfReturnChecks';
 /** The analysis text under the score, kept so a rescore does not drop it, and the net it describes. */
 let lastDetail: string[] = [];
@@ -471,7 +519,7 @@ async function writeChecks(checks: NetCheck[]): Promise<void> {
 async function executeHfAnalysis(
 	board: Board,
 	net: string,
-	opts: { drivers: string[]; hz?: number; hzSource?: 'explicit' | 'config'; info: BoardInfo; draw: boolean; timeBudgetMs: number; rememberRun: boolean },
+	opts: { drivers: string[]; hz?: number; hzSource?: 'explicit' | 'config'; info: BoardInfo; draw: boolean; timeBudgetMs: number; rememberRun: boolean; returnGridMm?: number },
 ): Promise<{ summary: string; lines: string[]; findings: Finding[]; hf: PublicHfResult; score: CheckView }> {
 	const title = t('Return path');
 	const known = netInfo(opts.info, net);
@@ -482,7 +530,7 @@ async function executeHfAnalysis(
 	log(`${net}: ${ownTracks} track segments, ${board.vias.filter(v => v.net === net).length} vias, driver ${drivers.join(', ') || 'none'}`);
 	const edge = known?.edge ?? guessEdge(net);
 	const drive = known?.drive ?? guessDrive(board, net);
-	const solve = (ds: string[]) => runSteps(analyzeNetSteps(board, net, { drivers: ds }), { title, timeBudgetMs: opts.timeBudgetMs, percent: hfPercent() });
+	const solve = (ds: string[]) => runSteps(analyzeNetSteps(board, net, { drivers: ds, ...(opts.returnGridMm !== undefined ? { returnGridMm: opts.returnGridMm } : {}) }), { title, timeBudgetMs: opts.timeBudgetMs, percent: hfPercent() });
 	let analysis;
 	let checked: NetCheck;
 	if (drivers.length >= 2) {
@@ -1161,6 +1209,9 @@ const panelHost = {
 		const check = readChecks().find(c => sameNet(c.net, net));
 		if (check)
 			await replaceCheckMarkers(check);
+	},
+	showTrace: async (net: string) => {
+		await showTraceFor(net);
 	},
 	deleteCheck: async (net: string) => {
 		const checks = readChecks();

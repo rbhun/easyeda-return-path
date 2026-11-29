@@ -40,6 +40,7 @@ export type PanelCommand = { to?: string } & (
 	| { cmd: 'netprop'; net: string; edge?: 'fast' | 'normal' | 'slow'; drive?: 'push-pull' | 'open-drain' }
 	| { cmd: 'redrawCheck'; net: string }
 	| { cmd: 'deleteCheck'; net: string }
+	| { cmd: 'showTrace'; net: string }
 	| { cmd: 'dropTrace'; net: string }
 );
 
@@ -56,6 +57,8 @@ export interface PanelHost {
 	redrawNet?: (net: string) => Promise<void>;
 	/** Drops one stored result, and its trace when that net is the one drawn. */
 	deleteCheck?: (net: string) => Promise<void>;
+	/** Solves one saved score at the usual grid and draws its return path. */
+	showTrace?: (net: string) => Promise<void>;
 	/** Called when the panel page connects so the extension can run deferred startup checks. */
 	onPanelHello?: () => void;
 }
@@ -411,6 +414,20 @@ async function onCommand(m: PanelCommand): Promise<void> {
 	if (m.cmd === 'deleteCheck') {
 		await host?.deleteCheck?.(m.net);
 		publishState();
+		return;
+	}
+	if (m.cmd === 'showTrace') {
+		try {
+			share({ busy: t('Show trace'), busyOwner: me });
+			publishState();
+			if (!host)
+				throw new Error('the panel has no extension host to run it');
+			await host.showTrace?.(m.net);
+		}
+		finally {
+			share({ busy: undefined, busyOwner: undefined });
+			publishState();
+		}
 		return;
 	}
 	const labels: Record<string, string> = { hf: 'HF check', dc: 'DC check', trace: 'Selected trace', rerun: 'Rerun', toggle: '', clear: '', cancel: '' };

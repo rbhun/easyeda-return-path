@@ -101,7 +101,7 @@
 	"No board info for ${1} yet: the file has the column headers only.": "No board info for ${1} yet: the file has the column headers only.",
 	"Board info of ${1} saved as ${2}.": "Board info of ${1} saved as ${2}.",
 	"board info": "board info",
-	"Nets to check and each one's speed (bit rate or clock frequency), prefilled from the board info or with the usual speed of its kind. Tick several, or Select all. More than ${1} nets: scores only, worst to best. The speed sets the edge time, which decides whether the trace acts as a transmission line. Recognised data lines come first; the selected nets are ticked. A speed you change is saved to the board info.": "Nets to check and each one's speed (bit rate or clock frequency), prefilled from the board info or with the usual speed of its kind. Tick several, or Select all. More than ${1} nets: scores only, worst to best. The speed sets the edge time, which decides whether the trace acts as a transmission line. Recognised data lines come first; the selected nets are ticked. A speed you change is saved to the board info.",
+	"Nets to check and each one's speed (bit rate or clock frequency), prefilled from the board info or with the usual speed of its kind. Tick several, or Select all. More than ${1} nets: you then choose scores only (faster, coarser grid; Trace in the panel draws one net) or a full check. The speed sets the edge time, which decides whether the trace acts as a transmission line. Recognised data lines come first; the selected nets are ticked. A speed you change is saved to the board info.": "Nets to check and each one's speed (bit rate or clock frequency), prefilled from the board info or with the usual speed of its kind. Tick several, or Select all. More than ${1} nets: you then choose scores only (faster, coarser grid; Trace in the panel draws one net) or a full check. The speed sets the edge time, which decides whether the trace acts as a transmission line. Recognised data lines come first; the selected nets are ticked. A speed you change is saved to the board info.",
 	"kind ${1}": "kind ${1}",
 	"diff partner ${1}": "diff partner ${1}",
 	"intended reference ${1}": "intended reference ${1}",
@@ -147,5 +147,10 @@
 	"timed out": "timed out",
 	"Checked ${1} net(s): ${2} completed, ${3} timed out or failed.": "Checked ${1} net(s): ${2} completed, ${3} timed out or failed.",
 	"Cancelled before the remaining nets ran.": "Cancelled before the remaining nets ran.",
-	"Cancelled after ${1} of ${2} nets.": "Cancelled after ${1} of ${2} nets."
+	"Cancelled after ${1} of ${2} nets.": "Cancelled after ${1} of ${2} nets.",
+	"Show trace": "Show trace",
+	"No saved score for ${1}. Run HF check first.": "No saved score for ${1}. Run HF check first.",
+	"${1} nets. Scores only ranks them with a coarser grid and no overlay; that is the faster check. Trace on a score in the panel then draws one net. A full check solves each return path as usual (up to 60 s each) and draws the last one.": "${1} nets. Scores only ranks them with a coarser grid and no overlay; that is the faster check. Trace on a score in the panel then draws one net. A full check solves each return path as usual (up to 60 s each) and draws the last one.",
+	"Scores only (faster, coarser grid, no overlay)": "Scores only (faster, coarser grid, no overlay)",
+	"Full check (usual solver, overlay on the last net)": "Full check (usual solver, overlay on the last net)"
 }

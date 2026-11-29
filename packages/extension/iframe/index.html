@@ -118,6 +118,18 @@
 				line-height: 1;
 			}
 			.del:hover:not(:disabled) { color: #ff6b6b; border-color: #ff6b6b; }
+			.trace {
+				flex: 0 0 auto;
+				width: auto;
+				min-width: 0;
+				height: 22px;
+				padding: 0 6px;
+				border-radius: 4px;
+				color: var(--muted);
+				font: inherit;
+				line-height: 1;
+			}
+			.trace:hover:not(:disabled) { color: var(--accent); border-color: var(--accent); }
 			.meta { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; margin-top: 4px; color: var(--muted); }
 			.meta select { width: auto; }
 			.find { margin: 2px 0 0; padding: 0; border: 0; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
@@ -168,7 +180,7 @@
 		</div>
 		<div class="row" style="margin-top: 6px">
 			<button id="rerun" title="Read the board again and repeat the last analysis, without the wizard">Rerun last</button>
-			<button id="trace" title="The check that fits the selected track(s), via(s) or pad: HF for every selected signal net (more than ten: scores only), DC for a lone power rail. With a pad or part selected, DC shows only that part's current. While an analysis runs, this button cancels it.">Selected trace</button>
+			<button id="trace" title="The check that fits the selected track(s), via(s) or pad: HF for every selected signal net (more than ten: scores only, then Trace on a score draws that net), DC for a lone power rail. With a pad or part selected, DC shows only that part's current. While an analysis runs, this button cancels it.">Selected trace</button>
 		</div>
 		<p id="lastRun" class="muted" style="margin: 6px 0 0"></p>
 
@@ -422,6 +434,13 @@
 						});
 						body.hidden = !open;
 						btn.onclick = function () { body.hidden = !body.hidden; };
+						var trace = document.createElement('button');
+						trace.className = 'trace';
+						trace.textContent = 'Trace';
+						trace.title = 'Draw this net\'s return path';
+						trace.setAttribute('aria-label', 'Trace ' + row.net);
+						trace.disabled = busy;
+						trace.onclick = function () { send({ cmd: 'showTrace', net: row.net }); };
 						var del = document.createElement('button');
 						del.className = 'del';
 						del.textContent = '\u00d7';
@@ -432,6 +451,7 @@
 						var bar = document.createElement('div');
 						bar.className = 'netbar';
 						bar.appendChild(btn);
+						bar.appendChild(trace);
 						bar.appendChild(del);
 						card.appendChild(bar);
 						card.appendChild(body);

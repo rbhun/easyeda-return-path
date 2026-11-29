@@ -2,6 +2,13 @@
 
 Every change raises the patch number (`0.1.x`) and adds an entry here, newest first. The major and minor numbers change only when the owner declares a milestone; that entry's heading then ends with `- Milestone: <name>`. One version covers the whole repository: `packages/extension/extension.json` and every workspace `package.json` carry it, and the `.eext` file name includes it. `npm run check:version` checks this, and CI checks on pull requests that only the patch number went up (unless a milestone is declared).
 
+## [0.1.100] - 2026-11-29
+
+From Balazs: a 14-net HF check should rank scores first, then he picks the bad nets and draws each trace. Scores-only was not saving time (it still ran the 3 mil solver) and there was no way to open one net's overlay afterwards.
+
+- **Ask scores-only vs full before the solver.** Ticking more than ten nets in HF check opens a wizard page *before* any return path is solved: Scores only (default, 12 mil grid, no overlay) or Full check (usual 3 mil, overlay on the last net). Selected trace with more than ten nets still does not ask.
+- **Scores only is the ranking pass.** It actually uses the coarser grid so the batch is cheaper. Each score card has **Trace**: that net is then solved at 3 mil and drawn, one at a time.
+
 ## [0.1.99] - 2026-11-29
 
 From Balazs: running 14 HF nets on check timed out and stopped the batch.
