@@ -2,6 +2,13 @@
 
 Every change raises the patch number (`0.1.x`) and adds an entry here, newest first. The major and minor numbers change only when the owner declares a milestone; that entry's heading then ends with `- Milestone: <name>`. One version covers the whole repository: `packages/extension/extension.json` and every workspace `package.json` carry it, and the `.eext` file name includes it. `npm run check:version` checks this, and CI checks on pull requests that only the patch number went up (unless a milestone is declared).
 
+## [0.1.109] - 2026-11-30
+
+From Balazs, 00:02 CET, Run folder `/Users/rbhun/Downloads`. The `extensionUuid` error is gone. EasyEDA returned false for a new file: `saveFileToFileSystem returned false for return-path_20261129-235610_af684e9b.log`, and the same for `returnpath-log.txt`. `getEdaPath` was empty.
+
+- **A new file is written without the overwrite flag.** `force` means overwrite a file that is already there. Passing it when the file is not there makes this client return false, so the new `.log` and `.results.json` were never created, and `returnpath-log.txt` was never created either. A new file is written with the flag omitted. A file that is already there is still written again with overwrite.
+- **A folder the client will not write is saved through the download save.** The desktop client only writes `saveFileToFileSystem` under its project directories. Downloads is outside that list, so a new file there returns false either way. The same bytes then go through `saveFile`, aimed at the chosen path. That save is not limited to the project directories.
+
 ## [0.1.108] - 2026-11-29
 
 From Balazs, on 0.1.106: OSC_IN still says X1 has no ground via (−60). BCLK says the return leaves the trace near U2 (−44, 1.4 mm²), though the line follows the trace into the pin. OSC_OUT is 100 and still says U12 supply loop unknown. With only the inner return drawn, the line is white, and it stays white when the colour is changed.
