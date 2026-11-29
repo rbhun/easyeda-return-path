@@ -401,6 +401,7 @@ test('panel: opens without blocking, runs DC from a button, shows the result the
 	const { readFileSync } = await import('node:fs');
 	const html = readFileSync(new URL('../iframe/index.html', import.meta.url), 'utf8');
 	assert.ok(html.includes("'returnpath.panel.command'") && html.includes("'returnpath.panel.state'"), 'the page uses the same topics');
+	assert.ok(html.includes('__returnpathDeliverEscape'), 'Escape in the panel is handed back to the editor');
 
 	const mock = createMockEda(board, '3V3', [], undefined, { storage: new Map() });
 	(globalThis as Record<string, unknown>).eda = mock.eda;

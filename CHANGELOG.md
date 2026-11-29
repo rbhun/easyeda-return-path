@@ -2,6 +2,12 @@
 
 Every change raises the patch number (`0.1.x`) and adds an entry here, newest first. The major and minor numbers change only when the owner declares a milestone; that entry's heading then ends with `- Milestone: <name>`. One version covers the whole repository: `packages/extension/extension.json` and every workspace `package.json` carry it, and the `.eext` file name includes it. `npm run check:version` checks this, and CI checks on pull requests that only the patch number went up (unless a milestone is declared).
 
+## [0.1.104] - 2026-11-29
+
+From Balazs: with the panel open, Escape did nothing. He could start a wire or select a part, but could not leave the wire or clear the selection until he closed the panel and pressed Escape twice.
+
+- **Escape reaches the editor while the panel is open.** The panel window no longer keeps the key. One Escape does what it does with the panel closed (leave the current command, or clear the selection). The panel stays open. Closing it puts the keyboard back on the board so the next Escape is not lost.
+
 ## [0.1.103] - 2026-11-29
 
 From Balazs: the Run folder he has used for days stayed empty. The check said the files could not be written, and the message was `could not write .../results/return-path_20261129-222643_9f5b1b7f.log`. The next check said nothing and wrote nothing. Choosing that folder again showed the same line.
