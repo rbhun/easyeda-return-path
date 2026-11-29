@@ -3,7 +3,7 @@
  * `headerMenus[*].menuItems[*].registerFn` in extension.json.
  * API guide: https://prodocs.easyeda.com/en/api/guide/
  */
-import { analyzeNetSteps, assignChokes, buildDcSetup, checkReturn, classifySignal, CLOCK_KIND, dropCheck, formatHz, GENERIC, guessDrive, guessDrivers, guessEdge, guessRailGroup, hfApplicability, hfCandidates, netInfo, railInfo, reportLines, signalKindForProtocol, solveDcSteps, summariseSignal, traceStreamlines, uniqueNets, viewOf, withNet, withProps, worseEnd, DRAWN_STREAMS, FOCUS_STREAMS, focusInput, guessRails, padsOf, railLabel, railNetsOf, resolveDcInput, resolveNet, sameNet, type Board, type BoardInfo, type CheckView, type DcSetupInput, type Finding, type NetCheck, type NetInfo, type Pad, type SignalKind, type Tick } from '@returnpath/core';
+import { AnalysisAborted, analyzeNetSteps, assignChokes, buildDcSetup, checkReturn, classifySignal, CLOCK_KIND, dropCheck, formatHz, GENERIC, guessDrive, guessDrivers, guessEdge, guessRailGroup, hfApplicability, hfCandidates, netInfo, railInfo, reportLines, signalKindForProtocol, solveDcSteps, summariseSignal, traceStreamlines, uniqueNets, viewOf, withNet, withProps, worseEnd, DRAWN_STREAMS, FOCUS_STREAMS, focusInput, guessRails, padsOf, railLabel, railNetsOf, resolveDcInput, resolveNet, sameNet, type Board, type BoardInfo, type CheckView, type DcSetupInput, type Finding, type NetCheck, type NetInfo, type Pad, type SignalKind, type Tick } from '@returnpath/core';
 import extensionConfig from '../extension.json' with { type: 'json' };
 import { boardInfo } from './board-info';
 import { disposePublicBus, initPublicBus, type ParsedDcRequest, type ParsedHfRequest, type PublicDcResult, type PublicHfResult, type PublicRunExecutor } from './bus';
@@ -19,7 +19,8 @@ import { dialogAsk, loggedAsk, runDcWizard, withBack, type Ask } from './wizard'
 import { cancelWizardQuestion } from './wizard-window';
 import { t } from './i18n';
 
-const HF_BUDGET_MS = 60_000;
+/** Per-net HF solver time budget. Exported so tests can shorten it. */
+export const hfTimeouts = { budgetMs: 60_000 };
 /** Above this many nets in one HF check, only the scores are shown (worst to best), not the detailed findings. */
 const HF_SCORES_ONLY_ABOVE = 10;
 const DC_BUDGET_MS = 120_000;
@@ -313,6 +314,7 @@ async function chooseNet(board: Board, selected: string[], ask: Ask, info: Board
 /**
  * Runs an HF check for each pick. Up to ${HF_SCORES_ONLY_ABOVE} nets keep the usual score cards and
  * findings; above that only the scores are shown, worst to best, with no overlay.
+ * A single net that hits the time budget or fails does not abort the rest of the batch.
  */
 async function hfBatch(picks: { net: string; hz: number; drivers: string[] }[], board: Board, info: BoardInfo): Promise<void> {
 	const title = t('Return path');
@@ -320,30 +322,66 @@ async function hfBatch(picks: { net: string; hz: number; drivers: string[] }[], 
 	log(`HF check: ${picks.length} nets${scoresOnly ? ' (scores only)' : ''}`);
 	recordResult('nets', picks.map(p => p.net));
 	let last: { net: string; analysisLines: string[]; score: CheckView } | undefined;
+	const failed: { net: string; reason: string }[] = [];
+	let cancelled = false;
+	let completed = 0;
 	for (let i = 0; i < picks.length; i++) {
 		const p = picks[i];
+		log(`HF check: ${p.net} (${i + 1}/${picks.length})`);
 		const draw = !scoresOnly && i === picks.length - 1;
-		const out = await executeHfAnalysis(board, p.net, {
-			drivers: p.drivers,
-			hz: p.hz,
-			info,
-			draw,
-			timeBudgetMs: HF_BUDGET_MS,
-			rememberRun: i === picks.length - 1,
-		});
-		last = { net: p.net, analysisLines: out.lines, score: out.score };
+		try {
+			const out = await executeHfAnalysis(board, p.net, {
+				drivers: p.drivers,
+				hz: p.hz,
+				info,
+				draw,
+				timeBudgetMs: hfTimeouts.budgetMs,
+				rememberRun: i === picks.length - 1,
+			});
+			last = { net: p.net, analysisLines: out.lines, score: out.score };
+			completed++;
+		}
+		catch (e) {
+			if (e instanceof AnalysisAborted && e.reason === 'cancelled') {
+				cancelled = true;
+				log(`HF check: cancelled after ${completed}/${picks.length} net(s)`, 'warn');
+				break;
+			}
+			const reason = e instanceof AnalysisAborted && e.reason === 'time'
+				? t('timed out')
+				: e instanceof Error ? e.message : String(e);
+			failed.push({ net: p.net, reason });
+			log(`${p.net}: ${reason}`, 'warn');
+		}
 	}
 	const checks = readChecks().filter(c => picks.some(p => sameNet(p.net, c.net)));
 	const view = viewOf(checks.length ? checks : readChecks());
-	if (scoresOnly) {
+	if (scoresOnly || failed.length || cancelled) {
 		lastDetail = [];
 		lastDetailNet = undefined;
-		const lines = [
-			view.header,
-			...view.rows.map(r => `${r.net}: ${r.score}/100 ${r.status}`),
-		];
+		const lines: string[] = [];
+		if (failed.length || cancelled) {
+			lines.push(t('Checked ${1} net(s): ${2} completed, ${3} timed out or failed.', String(picks.length), String(completed), String(failed.length)));
+			if (cancelled)
+				lines.push(t('Cancelled before the remaining nets ran.'));
+		}
+		if (checks.length) {
+			lines.push(view.header);
+			lines.push(...view.rows.map(r => `${r.net}: ${r.score}/100 ${r.status}`));
+		}
+		else if (!failed.length && !cancelled) {
+			lines.push(view.header);
+		}
+		lines.push(...failed.map(f => `${f.net}: ${f.reason}`));
 		recordResult('report', lines);
-		await report(title, lines, { score: { ...view, rows: view.rows.map(r => ({ ...r, points: [], findings: [] })) } });
+		recordResult('batch', { total: picks.length, completed, failed: failed.length, cancelled });
+		await report(title, lines, {
+			score: checks.length
+				? { ...view, rows: view.rows.map(r => ({ ...r, points: [], findings: [] })) }
+				: undefined,
+		});
+		if (cancelled)
+			toast(t('Cancelled after ${1} of ${2} nets.', String(completed), String(picks.length)));
 		return;
 	}
 	if (last)
@@ -387,7 +425,7 @@ async function hfFor(net: string, ask: Ask, opts: { drivers?: string[]; hz?: num
 			await bi.save(withNet(info, net, { driver: chosen.answered }), `${net}: driver`);
 	}
 	await ask.close();
-	const out = await executeHfAnalysis(board, net, { drivers, hz: opts.hz, info, draw: true, timeBudgetMs: HF_BUDGET_MS, rememberRun: true });
+	const out = await executeHfAnalysis(board, net, { drivers, hz: opts.hz, info, draw: true, timeBudgetMs: hfTimeouts.budgetMs, rememberRun: true });
 	await report(title, out.lines, { score: out.score });
 }
 
@@ -969,7 +1007,7 @@ const publicExecutor: PublicRunExecutor = {
 			hzSource: req.hzSource,
 			info,
 			draw: req.draw,
-			timeBudgetMs: req.timeoutMs ?? HF_BUDGET_MS,
+			timeBudgetMs: req.timeoutMs ?? hfTimeouts.budgetMs,
 			rememberRun: req.draw,
 		});
 		await report(t('Return path'), out.lines, { open: false, toast: false, score: out.score });

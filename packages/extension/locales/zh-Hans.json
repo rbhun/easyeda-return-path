@@ -144,5 +144,9 @@
 	"Solver error (outside ±h, not an excursion)": "求解异常（超出 ±h，且不是一次偏移）",
 	"Minor cuts, vias, closure and choke points": "小切口、回流过孔、驱动端闭合与瓶颈",
 	"Check marks: yellow hatch is a noted loop, red a flagged loop, magenta a stretch left outside ±h. White ticks and circles are minor cuts, return vias, the driver closure and choke points.": "检查标记：黄色阴影为需注意的环路，红色为需处理的环路，品红为留在 ±h 之外的一段。白色短线和圆标记小切口、回流过孔、驱动端闭合和瓶颈。",
-	"(Assumed from the net name; set the real speed in BoardInfo or HF check.)": "（根据网络名假定；请在 BoardInfo 或 HF 检查中设置实际速率。）"
+	"(Assumed from the net name; set the real speed in BoardInfo or HF check.)": "（根据网络名假定；请在 BoardInfo 或 HF 检查中设置实际速率。）",
+	"timed out": "超时",
+	"Checked ${1} net(s): ${2} completed, ${3} timed out or failed.": "已检查 ${1} 个网络：${2} 个完成，${3} 个超时或失败。",
+	"Cancelled before the remaining nets ran.": "已取消，其余网络未运行。",
+	"Cancelled after ${1} of ${2} nets.": "已在 ${2} 个网络中的 ${1} 个之后取消。"
 }

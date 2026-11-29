@@ -2,6 +2,12 @@
 
 Every change raises the patch number (`0.1.x`) and adds an entry here, newest first. The major and minor numbers change only when the owner declares a milestone; that entry's heading then ends with `- Milestone: <name>`. One version covers the whole repository: `packages/extension/extension.json` and every workspace `package.json` carry it, and the `.eext` file name includes it. `npm run check:version` checks this, and CI checks on pull requests that only the patch number went up (unless a milestone is declared).
 
+## [0.1.99] - 2026-11-29
+
+From Balazs: running 14 HF nets on check timed out and stopped the batch.
+
+- **Multi-net HF check continues after a per-net timeout.** Each net still has its own 60 s solver budget, but a net that hits that budget (or fails) no longer aborts the rest of the run. The result lists completed scores and marks timed-out nets; Cancel still stops the remaining ones. Same behaviour for Selected-trace multi-select and for scores-only batches above ten nets.
+
 ## [0.1.98] - 2026-11-29
 
 From Balazs on 0.1.97 after a full EasyEDA restart (`mcp.rcp.info` = 0.1.97). Ground domain and the not-assessed guard worked; every net was still not assessed because protrusion was wrong.

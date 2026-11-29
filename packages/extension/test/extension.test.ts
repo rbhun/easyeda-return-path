@@ -229,6 +229,42 @@ test('Selected trace with more than ten nets: scores only, worst to best', async
 	assert.equal(mock.markers.length, 0);
 });
 
+test('HF multi-net batch continues after a per-net time budget and reports timed-out nets', async () => {
+	const b = demoBoard();
+	const names: string[] = [];
+	for (let i = 0; i < 14; i++) {
+		const net = `S${i}`;
+		names.push(net);
+		b.nets.push(net);
+		const y = 5 + i * 0.5;
+		b.tracks.push({ id: `t-${net}`, net, layer: b.stackup.copper[0].id, a: { x: 2, y }, b: { x: 20, y }, width: 0.2 });
+		b.pads.push(
+			{ id: `a-${net}`, net, layer: b.stackup.copper[0].id, number: '1', at: { x: 2, y }, shape: [], holeDiameter: 0, componentId: 'u1', pinName: 'OUT' },
+			{ id: `b-${net}`, net, layer: b.stackup.copper[0].id, number: '1', at: { x: 20, y }, shape: [], holeDiameter: 0, componentId: 'u2', pinName: 'IN' },
+		);
+	}
+	const saved = ext.hfTimeouts.budgetMs;
+	ext.hfTimeouts.budgetMs = -1;
+	try {
+		const mock = createMockEda(b, names, [], (d) => {
+			if (d.kind === 'nets')
+				return names.flatMap(n => [n, String(16e6)]);
+			return d.dflt;
+		});
+		(globalThis as Record<string, unknown>).eda = mock.eda;
+		await ext.showReturnPath();
+		assert.ok(mock.logs.some(l => /14 nets \(scores only\)/.test(l.message)));
+		assert.ok(mock.messages.length >= 1, 'batch still reports a result after timeouts');
+		const text = mock.messages[0];
+		assert.match(text, /Checked 14 net\(s\): 0 completed, 14 timed out or failed/);
+		assert.equal((text.match(/^S\d+: timed out$/gm) ?? []).length, 14);
+		assert.ok(!mock.infoDialogs.some(m => /Analysis stopped after/i.test(m)), 'time budget must not abort the whole batch via a dialog');
+	}
+	finally {
+		ext.hfTimeouts.budgetMs = saved;
+	}
+});
+
 test('HF check ticks every net already selected on the canvas', async () => {
 	const b = withDataNet(demoBoard());
 	const mock = createMockEda(b, ['CLK', 'DATA'], [], d => d.dflt);

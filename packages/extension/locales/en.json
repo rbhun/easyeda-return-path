@@ -143,5 +143,9 @@
 	"Solver error (outside ±h, not an excursion)": "Solver error (outside ±h, not an excursion)",
 	"Minor cuts, vias, closure and choke points": "Minor cuts, vias, closure and choke points",
 	"Check marks: yellow hatch is a noted loop, red a flagged loop, magenta a stretch left outside ±h. White ticks and circles are minor cuts, return vias, the driver closure and choke points.": "Check marks: yellow hatch is a noted loop, red a flagged loop, magenta a stretch left outside ±h. White ticks and circles are minor cuts, return vias, the driver closure and choke points.",
-	"(Assumed from the net name; set the real speed in BoardInfo or HF check.)": "(Assumed from the net name; set the real speed in BoardInfo or HF check.)"
+	"(Assumed from the net name; set the real speed in BoardInfo or HF check.)": "(Assumed from the net name; set the real speed in BoardInfo or HF check.)",
+	"timed out": "timed out",
+	"Checked ${1} net(s): ${2} completed, ${3} timed out or failed.": "Checked ${1} net(s): ${2} completed, ${3} timed out or failed.",
+	"Cancelled before the remaining nets ran.": "Cancelled before the remaining nets ran.",
+	"Cancelled after ${1} of ${2} nets.": "Cancelled after ${1} of ${2} nets."
 }
