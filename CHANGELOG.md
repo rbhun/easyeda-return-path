@@ -2,6 +2,13 @@
 
 Every change raises the patch number (`0.1.x`) and adds an entry here, newest first. The major and minor numbers change only when the owner declares a milestone; that entry's heading then ends with `- Milestone: <name>`. One version covers the whole repository: `packages/extension/extension.json` and every workspace `package.json` carry it, and the `.eext` file name includes it. `npm run check:version` checks this, and CI checks on pull requests that only the patch number went up (unless a milestone is declared).
 
+## [0.1.114] - 2026-11-30
+
+From Balazs, on 0.1.112, Run folder `/Users/rbhun/Downloads`. A new log still failed: `Run files were not written to /Users/rbhun/Downloads: saveFileToFileSystem returned false for return-path_20261130-005652_6553625b.log`.
+
+- **The desktop client refuses that folder, and the 0.1.110 disk write never started.** `saveFileToFileSystem` returns false for any path outside the project directories. A brand-new `.log` gets the same false as a file that is already there. 0.1.110 then looked for Node's filesystem only on the extension frame, and only when that frame had `process.versions.electron`. The extension frame has neither, so the fallback returned false and the message stayed the one above. Nothing was written.
+- **The editor window writes the chosen folder.** The same bytes go through `require` on this frame or on the editor window above it. `saveFile` is not called, so there is no replace dialog. The `.log`, the `.results.json`, and `returnpath-log.txt` land in the Run folder.
+
 ## [0.1.113] - 2026-11-30
 
 From Balazs on 0.1.109: every Return Path line is still white, though the panel colours are set and thickness still changes.

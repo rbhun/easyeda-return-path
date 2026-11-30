@@ -414,6 +414,61 @@ test('a folder the file system refuses is written on disk at that path, and save
 	assert.equal(mock.dialogs.filter(d => /already exists/.test(d.prompt)).length, 0);
 });
 
+test('a folder the extension frame cannot see is written through the editor window', async () => {
+	const dir = '/Users/rbhun/Downloads';
+	const storage = new Map<string, unknown>([['runFolder', dir]]);
+	const mock = install({ fileSystem: 'allowed', storage }, d => (d.kind === 'confirm' ? false : d.dflt));
+	const fs = mock.eda.sys_FileSystem as Fs;
+	fs.getEdaPath = async () => '';
+	fs.saveFileToFileSystem = async () => false;
+	fs.deleteFileInFileSystem = async () => false;
+	const g = globalThis as { window?: unknown; process: { versions: { electron?: string } }; require?: unknown };
+	const prevWindow = g.window;
+	const prevElectron = g.process.versions.electron;
+	const prevRequire = g.require;
+	delete g.process.versions.electron;
+	delete g.require;
+	g.window = {
+		parent: {
+			require(id: string) {
+				if (id === 'fs' || id === 'node:fs') {
+					return {
+						promises: {
+							mkdir: async () => {},
+							writeFile: async (p: string, data: Uint8Array) => {
+								mock.files.set(p, new TextDecoder().decode(data));
+							},
+						},
+					};
+				}
+				if (id === 'path' || id === 'node:path') {
+					return {
+						join: (folder: string, name: string) => `${folder.replace(/[/\\]+$/, '')}/${name}`,
+						dirname: (p: string) => p.replace(/[/\\][^/\\]+$/, ''),
+					};
+				}
+				throw new Error(`unexpected module ${id}`);
+			},
+		},
+	};
+	try {
+		await ext.showReturnPath();
+	}
+	finally {
+		g.window = prevWindow;
+		g.process.versions.electron = prevElectron;
+		g.require = prevRequire;
+	}
+	const [run] = runs(mock.files, dir);
+	assert.equal(run.results.command, 'HF check');
+	assert.match(mock.files.get(`${dir}/returnpath-log.txt`) ?? '', /run files written: /);
+	assert.match([...mock.files.keys()].find(k => k.endsWith('.log') && k.includes('return-path_')) ?? '', /return-path_/);
+	assert.ok([...mock.files.keys()].some(k => k.endsWith('.results.json')));
+	assert.equal(mock.downloads.length, 0, 'the download save is what asks to replace the log');
+	assert.equal(mock.toasts.filter(t => /were not written/.test(t)).length, 0);
+	assert.equal(mock.dialogs.filter(d => /already exists/.test(d.prompt)).length, 0);
+});
+
 test('a refused save is reported again on the next run, naming the file', async () => {
 	const storage = new Map<string, unknown>([['runFolder', CHOSEN]]);
 	const mock = install({ fileSystem: 'allowed', storage }, d => (d.kind === 'confirm' ? false : d.dflt));
