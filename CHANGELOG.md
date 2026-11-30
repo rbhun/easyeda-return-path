@@ -2,7 +2,7 @@
 
 Every change raises the patch number (`0.1.x`) and adds an entry here, newest first. The major and minor numbers change only when the owner declares a milestone; that entry's heading then ends with `- Milestone: <name>`. One version covers the whole repository: `packages/extension/extension.json` and every workspace `package.json` carry it, and the `.eext` file name includes it. `npm run check:version` checks this, and CI checks on pull requests that only the patch number went up (unless a milestone is declared).
 
-## [0.1.115] - 2026-11-30
+## [0.1.116] - 2026-11-30
 
 From Balazs on SWO (0.1.112): on a board with unbroken plane copper the return dipped to a GND via near R42 and stayed offset, scoring 47. The forward trace is on Top then Bottom; the return should stay under it on the nearer plane and only jog around a single via antipad.
 
