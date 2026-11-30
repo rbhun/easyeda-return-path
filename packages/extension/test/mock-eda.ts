@@ -1,6 +1,6 @@
 // In-memory stand-in for the subset of the EasyEDA Pro API the extension uses, serving a core
 // Board as API primitives (mil, Y up). Lets the extension run under Node without EasyEDA.
-import { buildReferenceCopper, defaultOptions, intersect, scalePaths, splitIslands, type Board, type Path, type Paths, type Pt } from '@returnpath/core';
+import { buildReferenceCopper, defaultOptions, intersect, scalePaths, splitIslands, unifyNetCase, type Board, type Path, type Paths, type Pt } from '@returnpath/core';
 
 const MIL = 0.0254;
 const m = (mm: number) => mm / MIL;
@@ -56,7 +56,9 @@ export function createMockEda(board: Board, selectedNet: string | string[], plan
 	const dialogs: { kind: string; prompt: string; options: string[]; dflt: unknown }[] = [];
 	// EasyEDA serves computed fills (clearances, keepouts and priorities applied); stand in for them
 	// with the core's own computation so pours without a stored fill still match the file pipeline.
-	const refCopper = buildReferenceCopper(board, { clearance: defaultOptions.clearance });
+	// EasyEDA fills by net case-insensitively (gnd and GND are one net), so the fills come from a
+	// copy with one spelling per net; the board itself is served with its spellings as given.
+	const refCopper = buildReferenceCopper(unifyNetCase(structuredClone(board)), { clearance: defaultOptions.clearance });
 	const fillOf = (p: Board['pours'][number]): Paths => p.poured ?? intersect(refCopper.get(p.layer)?.byNet.get(p.net) ?? [], p.outline);
 	const isPlane = (p: Board['pours'][number]) => planeLayers.includes(p.layer);
 

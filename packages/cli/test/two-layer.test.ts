@@ -24,6 +24,8 @@ const halfTop = board('half-top');
 const TOP = 1;
 const BOTTOM = 2;
 const kinds = (b: Board, net: string) => analyzeNet(b, net).findings.map((f) => f.kind).sort();
+// Findings read off the copper; the ones about the drawn return are checked on the return itself.
+const design = (b: Board, net: string) => kinds(b, net).filter((k) => !k.startsWith('return-'));
 
 test('2-layer: stackup is one 1.5 mm core between two copper layers', () => {
   assert.deepEqual(coplanar.stackup.copper.map((l) => l.id), [TOP, BOTTOM]);
@@ -37,7 +39,7 @@ test('2-layer coplanar: CLK returns in the Top pour beside it and detours around
   assert.equal(ref.layer, TOP);
   assert.equal(ref.coplanar, true);
   assert.ok(ref.h > 0.2 && ref.h < 0.35, `trace-to-pour gap ${ref.h}`);
-  assert.deepEqual(kinds(coplanar, 'CLK'), ['loop-closure', 'loop-closure', 'return-detour', 'return-length', 'slot-crossing']);
+  assert.deepEqual(design(coplanar, 'CLK'), ['loop-closure', 'loop-closure', 'slot-crossing']);
   const gap = an.chains[0].gaps.find((g) => g.kind === 'slot')!;
   assert.ok(gap.a.x > 29.5 && gap.b.x < 32, 'gap at the Top pour break');
   // CLK's own clearance splits the pour into halves above and below it; the return goes round an end of the break.
@@ -54,7 +56,18 @@ test('2-layer coplanar: DATA on Bottom is coplanar too; its vias need GND stitch
     assert.equal(v.transitions[0].kind, 'stitching-via');
     assert.ok(v.transitions[0].loopArea! > v.transitions[0].distance! * 1.4, 'vertical loop spans the full 1.5 mm core');
   }
-  assert.deepEqual(kinds(coplanar, 'DATA'), ['loop-closure', 'loop-closure', 'return-length', 'slot-crossing', 'via-return', 'via-return']);
+  assert.deepEqual(design(coplanar, 'DATA'), ['loop-closure', 'loop-closure', 'slot-crossing', 'via-return', 'via-return']);
+  // The Bottom run returns in the Bottom pour beside it (coplanar, a few tenths of a millimetre
+  // away), not in the Top pour across the 1.5 mm core. A look-ahead once sent it to Top for the
+  // whole 44 mm, after a lead the wrong way.
+  const run = an.returnPath.traces.flatMap((t) => t.pts.slice(1).flatMap((q, k) => {
+    const a = t.pts[k];
+    const n = Math.max(1, Math.ceil(Math.hypot(q.x - a.x, q.y - a.y) / 0.5));
+    return Array.from({ length: n }, (_, i) => ({ x: a.x + ((q.x - a.x) * i) / n, y: a.y + ((q.y - a.y) * i) / n, layer: t.layer }));
+  })).filter((p) => p.x > 15 && p.x < 35);
+  assert.ok(run.length > 0, 'a return along the Bottom run');
+  const beside = run.filter((p) => p.layer === BOTTOM && Math.abs(p.y - 3.5) < 1.5);
+  assert.ok(beside.length >= 0.8 * run.length, `${beside.length} of ${run.length} points in the Bottom pour beside the trace`);
 });
 
 test('2-layer without a Top pour: CLK references the Bottom pour 1.5 mm below and crosses its slot', () => {
@@ -63,7 +76,7 @@ test('2-layer without a Top pour: CLK references the Bottom pour 1.5 mm below an
   assert.equal(ref.layer, BOTTOM);
   assert.ok(!ref.coplanar);
   assert.equal(ref.h, 1.5);
-  assert.deepEqual(kinds(bottomOnly, 'CLK'), ['loop-closure', 'loop-closure', 'return-detour', 'return-length', 'slot-crossing']);
+  assert.deepEqual(design(bottomOnly, 'CLK'), ['loop-closure', 'loop-closure', 'slot-crossing']);
   const gap = an.chains[0].gaps[0];
   assert.ok(gap.a.x > 39.5 && gap.b.x < 41.7);
   assert.ok(gap.detour!.path.some((p) => p.y > 13.8), 'detour passes the upper end of the slot');

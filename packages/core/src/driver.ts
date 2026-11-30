@@ -108,10 +108,14 @@ export function driverLoop(board: Board, designator: string, net: string, refNet
   const partner = (n: string) => (isGroundNet(refNet) ? looksLikePowerNet(n) : isGroundNet(n));
   const supplyPins = own.filter((p) => p.net && p.net !== net && p.net !== refNet && partner(p.net));
   // The other edge leaves through the supply pin nearest the signal pin, not the one with the
-  // shortest cap somewhere else on the package.
+  // shortest cap somewhere else on the package. Its rail can have several pins (U2 has 3V3 on
+  // pins 6 and 30): they are bonded together inside, so the decap counts at whichever of them it
+  // sits next to.
   const supplyPin = nearest(supplyPins, signalPad.at);
   const loop: DriverLoop = { designator, signalPad, refNet, refPin, supplyPin };
   if (!refPin || !supplyPin) return loop;
+  const railPins = supplyPins.filter((p) => p.net === supplyPin.net);
+  const refPins = isGroundNet(refNet) ? returnPads(onRef, refNet).pads : onRef;
   const pads = new Map(board.pads.map((p) => [p.id, p]));
   let best = Infinity;
   for (const c of board.components) {
@@ -121,10 +125,13 @@ export function driverLoop(board: Board, designator: string, net: string, refNet
     const refPad = cp.find((p) => p.net === refNet);
     const supplyPad = cp.find((p) => p.net === supplyPin.net);
     if (!refPad || !supplyPad) continue;
-    const length = dist(refPin.at, refPad.at) + dist(supplyPad.at, supplyPin.at);
+    const sp = nearest(railPins, supplyPad.at);
+    const rp = nearest(refPins.length ? refPins : [refPin], refPad.at);
+    const length = dist(rp.at, refPad.at) + dist(supplyPad.at, sp.at);
     if (length < best) {
       best = length;
       loop.decap = { component: c, refPad, supplyPad, length };
+      loop.supplyPin = sp;
     }
   }
   return loop;

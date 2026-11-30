@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { unzipSync, strFromU8 } from 'fflate';
-import { analyzeNet, area, buildReferenceCopper, dist, guessDrivers, pinRole } from '@returnpath/core';
+import { analyzeNet, area, buildReferenceCopper, dist, guessDrivers, isGroundNet, pinRole, type Analysis, type Board } from '@returnpath/core';
 import { parseEasyEdaPcb } from '../src/easyeda/parse.js';
 import { buildEpro } from '../src/synth/make-board.js';
 
@@ -51,11 +51,30 @@ test('POURED fill is used as-is', () => {
   assert.ok(Math.abs(area(gnd) - (mm * mm - (mm / 5) ** 2)) < 0.01);
 });
 
+// Findings read off the copper (gaps, via returns, loop closures) are exact. The ones about the
+// drawn return (detours, its layer changes, its length) move with harmless solver changes, so
+// the return itself is checked instead: unbroken, and changing layer only at a ground via.
+const design = (an: Analysis) => an.findings.filter((f) => !f.kind.startsWith('return-')).map((f) => `${f.severity}:${f.kind}`);
+function assertReturnSound(b: Board, an: Analysis) {
+  const tr = an.returnPath.traces;
+  assert.ok(tr.length > 0, 'a return is drawn');
+  for (let i = 1; i < tr.length; i++) {
+    const a = tr[i - 1].pts[tr[i - 1].pts.length - 1];
+    const s = tr[i].pts[0];
+    assert.ok(dist(a, s) <= 0.5, `return broken between (${a.x.toFixed(2)}, ${a.y.toFixed(2)}) and (${s.x.toFixed(2)}, ${s.y.toFixed(2)})`);
+    if (tr[i].layer !== tr[i - 1].layer)
+      assert.ok(b.vias.some((v) => isGroundNet(v.net) && dist(v.at, s) <= 0.6) || b.pads.some((p) => !!p.net && isGroundNet(p.net) && dist(p.at, s) <= 0.6), `layer change at (${s.x.toFixed(2)}, ${s.y.toFixed(2)}) with no ground via`);
+  }
+}
+
 test('demo board: slot, split, coverage and via findings', () => {
-  const an = analyzeNet(boardFrom('demo', 'object'), 'CLK');
-  const kinds = an.findings.map((f) => `${f.severity}:${f.kind}`);
-  // The via beside U1's ground pad is the closure, so it is not also a layer-change warning.
-  assert.deepEqual(kinds, ['error:slot-crossing', 'ok:band-coverage', 'error:split-crossing', 'warn:via-return', 'warn:via-return', 'ok:loop-closure', 'ok:loop-closure', 'ok:return-length', 'warn:return-detour']);
+  const b = boardFrom('demo', 'object');
+  const an = analyzeNet(b, 'CLK');
+  assert.deepEqual(design(an), ['error:slot-crossing', 'ok:band-coverage', 'error:split-crossing', 'warn:via-return', 'warn:via-return', 'ok:loop-closure', 'ok:loop-closure']);
+  // With no stitching via near the signal vias, the return leaves the slotted plane through the
+  // one ground via off the trace: one plane change at least, each at a ground via.
+  assertReturnSound(b, an);
+  assert.ok(an.findings.some((f) => f.kind === 'return-via' && f.severity === 'warn'), 'the far return via is a warning');
   const slot = an.chains.flatMap((c) => c.gaps).find((g) => g.kind === 'slot')!;
   assert.ok(Math.abs(slot.detour!.extraLength - 15.8) < 0.2);
   assert.ok(Math.abs(slot.detour!.loopArea - 12.8) < 0.3);
@@ -66,11 +85,15 @@ test('demo board: slot, split, coverage and via findings', () => {
 });
 
 test('fixed board: only the bridged split remains', () => {
-  const an = analyzeNet(boardFrom('fixed', 'object'), 'CLK');
-  assert.deepEqual(
-    an.findings.map((f) => `${f.severity}:${f.kind}`),
-    ['warn:split-crossing', 'ok:via-return', 'ok:via-return', 'ok:loop-closure', 'ok:loop-closure', 'ok:return-length', 'warn:return-detour', 'warn:return-detour'],
-  );
+  const b = boardFrom('fixed', 'object');
+  const an = analyzeNet(b, 'CLK');
+  assert.deepEqual(design(an), ['warn:split-crossing', 'ok:via-return', 'ok:via-return', 'ok:loop-closure', 'ok:loop-closure']);
+  // Inner1 under the Top runs, Inner2 under the Bottom run up to its split, then Inner1 again:
+  // the return uses both inner planes, changing only at ground vias.
+  assertReturnSound(b, an);
+  const id = (n: string) => b.stackup.copper.find((l) => l.name === n)!.id;
+  const used = new Set(an.returnPath.traces.map((t) => t.layer));
+  assert.ok(used.has(id('Inner1')) && used.has(id('Inner2')), `return layers ${[...used]}`);
 });
 
 test('demo board: the return path runs under the trace, around the slot, and hops off the plane', () => {

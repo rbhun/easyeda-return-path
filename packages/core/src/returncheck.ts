@@ -1,10 +1,11 @@
 // A check on top of the solved return. It does not search for a path: it measures the polyline the
 // solver drew, grades the excursions and the hops, and turns that into a score. Lengths are mm.
 import { isGroundNet, looksLikePowerNet, returnPads } from './dc/rails.js';
-import { driverLoop } from './driver.js';
+import { driverLoop, isPassive } from './driver.js';
 import { add, dist, distPointSeg, distToPaths, lerp, mul, pointInPaths, sub } from './geom.js';
 import { sameNet } from './nets.js';
 import { BESIDE_PAD_MM, DEFAULT_HEIGHT_MM } from './returncost.js';
+import { MULTI_LAYER } from './types.js';
 import type { Analysis, ChainResult } from './analyze.js';
 import type { Board, Pad, Path, Pt } from './types.js';
 import type { ReturnTrace, ReturnVia } from './returnpath.js';
@@ -55,6 +56,11 @@ export interface CheckExcursion {
   blocker?: string;
   /** The return only stepped around one via's antipad. Minor, and not part of the score. */
   antipad?: boolean;
+  /**
+   * The stretch leads into or out of a return layer change: the walk from the signal via to the
+   * ground via. That loop is graded once, as the hop, so it is not part of the deviation score.
+   */
+  viaLead?: boolean;
   /**
    * The return stayed within 1 mm of the trace and the extra area is under 2.5 mm².
    * That is the return following the trace, including a jog the trace itself makes.
@@ -216,7 +222,14 @@ function hopGrade(d: number, h: number): Grade {
   return 'flag';
 }
 
-interface Seg { a: Pt; b: Pt; dir: Pt }
+interface Seg {
+  a: Pt;
+  b: Pt;
+  dir: Pt;
+  /** Signal layer of this stretch, and the height of its nearest reference plane, mm. */
+  layer?: number;
+  h?: number;
+}
 
 function forwardSegs(chains: ChainResult[]): Seg[] {
   const out: Seg[] = [];
@@ -226,14 +239,22 @@ function forwardSegs(chains: ChainResult[]): Seg[] {
       const d = sub(pts[i], pts[i - 1]);
       const l = Math.hypot(d.x, d.y);
       if (l < 1e-9) continue;
-      out.push({ a: pts[i - 1], b: pts[i], dir: { x: d.x / l, y: d.y / l } });
+      out.push({ a: pts[i - 1], b: pts[i], dir: { x: d.x / l, y: d.y / l }, layer: c.chain.layer, ...(c.ref?.h ? { h: c.ref.h } : {}) });
     }
   }
   return out;
 }
 
-function nearestForward(p: Pt, segs: Seg[]): { d: number; at: Pt; dir: Pt } {
+/**
+ * Distance from a return sample to the forward trace, as the extra loop height it adds: the
+ * separation of the two filaments, hypot(lateral, dz), beyond the nearest plane's height. A return
+ * beside the trace in a coplanar pour then counts its lateral gap less that height, and a return
+ * on a farther plane counts the extra height, where the lateral distance alone counted 0. With no
+ * stackup (zOf undefined) it is the lateral distance, as before.
+ */
+function nearestForward(p: Pt & { layer?: number }, segs: Seg[], zOf?: (layer: number) => number | undefined): { d: number; lat: number; at: Pt; dir: Pt } {
   let bestD = Infinity;
+  let lat = Infinity;
   let at = p;
   let dir = { x: 1, y: 0 };
   for (const s of segs) {
@@ -241,14 +262,19 @@ function nearestForward(p: Pt, segs: Seg[]): { d: number; at: Pt; dir: Pt } {
     const l2 = ab.x * ab.x + ab.y * ab.y;
     const t = l2 ? Math.max(0, Math.min(1, ((p.x - s.a.x) * ab.x + (p.y - s.a.y) * ab.y) / l2)) : 0;
     const q = add(s.a, mul(ab, t));
-    const d = dist(p, q);
+    const flat = dist(p, q);
+    let d = flat;
+    const zs = zOf && s.layer !== undefined ? zOf(s.layer) : undefined;
+    const zr = zOf && p.layer !== undefined ? zOf(p.layer) : undefined;
+    if (zs !== undefined && zr !== undefined && s.h) d = Math.max(0, Math.hypot(d, Math.abs(zr - zs)) - s.h);
+    lat = Math.min(lat, flat);
     if (d < bestD) {
       bestD = d;
       at = q;
       dir = s.dir;
     }
   }
-  return { d: bestD, at, dir };
+  return { d: bestD, lat, at, dir };
 }
 
 function pathLength(pts: Path): number {
@@ -275,7 +301,10 @@ function walks(traces: ReturnTrace[]): Rpt[][] {
     if (!t.pts.length) continue;
     if (cur.length && dist(cur[cur.length - 1], t.pts[0]) > 0.4) flush();
     for (const p of t.pts) {
-      if (!cur.length || dist(cur[cur.length - 1], p) > 1e-6) cur.push({ ...p, layer: t.layer });
+      const last = cur[cur.length - 1];
+      // A via joins two traces at one point. Keep that point once per layer, so the segment after
+      // it is sampled on the new layer; dropping it put half the next run on the old layer.
+      if (!last || dist(last, p) > 1e-6 || last.layer !== t.layer) cur.push({ ...p, layer: t.layer });
     }
   }
   flush();
@@ -287,15 +316,17 @@ interface Sample extends Rpt {
   walk: number;
   s: number;
   d: number;
+  /** Lateral distance to the forward trace, mm, whatever the layer. */
+  lat: number;
   foot: Pt;
   dir: Pt;
 }
 
-function samplesOf(pts: Rpt[], segs: Seg[], step: number, walk: number): Sample[] {
+function samplesOf(pts: Rpt[], segs: Seg[], step: number, walk: number, zOf?: (layer: number) => number | undefined): Sample[] {
   const out: Sample[] = [];
   const addAt = (p: Rpt, s: number) => {
-    const n = nearestForward(p, segs);
-    out.push({ ...p, walk, s, d: n.d, foot: n.at, dir: n.dir });
+    const n = nearestForward(p, segs, zOf);
+    out.push({ ...p, walk, s, d: n.d, lat: n.lat, foot: n.at, dir: n.dir });
   };
   if (!pts.length) return out;
   addAt(pts[0], 0);
@@ -398,26 +429,113 @@ interface Built {
   samples: Sample[];
 }
 
-function measure(board: Board, net: string, chains: ChainResult[], traces: ReturnTrace[], h: number, pin?: Pt): Built {
+function measure(board: Board, net: string, chains: ChainResult[], traces: ReturnTrace[], h: number, pin?: Pt, transitions: ReturnVia[] = [], closureAt?: Pt): Built {
   const segs = forwardSegs(chains);
   const step = Math.min(0.1, Math.max(0.04, h / 20));
   const leave = 0.25 * h;
   const excursions: CheckExcursion[] = [];
   const errors: CheckError[] = [];
   const samples: Sample[] = [];
-  for (const [wi, walk] of walks(traces).entries()) samples.push(...samplesOf(walk, segs, step, wi));
+  const zOf = (id: number) => board.stackup.copper.find((l) => l.id === id)?.z;
+  for (const [wi, walk] of walks(traces).entries()) samples.push(...samplesOf(walk, segs, step, wi, zOf));
   // The solve starts at the driver ground pad. Up to the driver pin that lead is the closure,
   // graded on its own, so it is not also a loop-area excursion.
   let i = 0;
   if (pin && samples.length) {
     let best = Infinity;
-    for (let k = 0; k < samples.length; k++) {
-      const d = dist(samples[k], pin);
-      if (d < best) {
-        best = d;
+    for (let k = 0; k < samples.length; k++) best = Math.min(best, dist(samples[k], pin));
+    // The lead starts on the driver's ground pin, often right beside the signal pin, then goes out
+    // to the ground via and comes back under the pin on the plane. The last pass by the pin is
+    // where the lead ends; the first one counted the whole lead as a detour.
+    for (let k = samples.length - 1; k >= 0; k--) {
+      if (dist(samples[k], pin) <= best + 0.3) {
         i = k;
+        break;
       }
     }
+  }
+  // Everything before the closure via is the lead from the driver's ground pin to that via.
+  // It is graded as the closure, so the deviation scan starts once the return has left the via.
+  // Only when that lead starts on a ground pad of a part on this net (or the via sits on one):
+  // a via that is not the part's own is a detour, and stays one.
+  const ownGround = board.pads.filter((g) => g.net && isGroundNet(g.net) && g.componentId && board.pads.some((q) => q.componentId === g.componentId && sameNet(q.net, net)));
+  const onOwn = (p: Pt) => ownGround.some((g) => viaOnPad(p, g) || dist(g.at, p) <= 0.3);
+  const leadOwned = !!closureAt && samples.length > 0 && (onOwn(samples[0]) || onOwn(closureAt));
+  if (closureAt && samples.length && leadOwned) {
+    let best = Infinity;
+    let at = -1;
+    for (let k = 0; k < samples.length; k++) {
+      const d = dist(samples[k], closureAt);
+      if (d < best - 1e-9) {
+        best = d;
+        at = k;
+      }
+    }
+    if (at >= 0 && best <= 0.6) i = Math.max(i, at);
+    // ... and once it has joined the trace: the walk from the via to the trace is that lead too.
+    const w = samples[i]?.walk;
+    // Lateral distance: a return that is under the trace on a farther plane has joined it, and
+    // the extra height from there on is a deviation, not part of the lead. Within h counts as
+    // under it: the raster puts a return that follows the trace up to a cell to one side.
+    while (i < samples.length && samples[i].walk === w && samples[i].lat > h) i++;
+  }
+  const emit = (i: number, j: number, lead: boolean) => {
+    const slice = samples.slice(i, j);
+    const dA = areaOf(samples, i, j);
+    const h2 = h * h;
+    const antipad = singleViaAntipad(board, slice);
+    const viaLead = !antipad && lead;
+    let peak = slice[0];
+    for (const p of slice) if (p.d > peak.d) peak = p;
+    const byHeight: CheckExcursion['grade'] = antipad || viaLead || dA < h2 ? 'minor' : dA < 9 * h2 ? 'note' : 'flag';
+    // A thin dielectric turns a fraction of a millimetre into a flag, because the grade is
+    // the area against h². Staying within 1 mm, over less than 2.5 mm², is the return
+    // following the trace. It is not an extra loop.
+    const shallow = !antipad && byHeight !== 'minor' && peak.d < 1 && dA < 2.5;
+    const grade: CheckExcursion['grade'] = shallow ? 'minor' : byHeight;
+    const layer = peak.layer;
+    const returnPts = slice.map((p) => ({ x: p.x, y: p.y }));
+    const forwardPts = slice.map((p) => p.foot);
+    const hatch: [Pt, Pt][] = [];
+    let acc = 0;
+    for (let k = 1; k < slice.length && hatch.length < 60; k++) {
+      acc += Math.abs(slice[k].s - slice[k - 1].s);
+      if (acc >= 0.45) {
+        hatch.push([slice[k], slice[k].foot]);
+        acc = 0;
+      }
+    }
+    const n = { x: -peak.dir.y, y: peak.dir.x };
+    const tick: [Pt, Pt] | undefined = grade === 'minor' && !shallow
+      ? [add(peak.foot, mul(n, 0.35)), add(peak.foot, mul(n, -0.35))]
+      : undefined;
+    excursions.push({
+      grade,
+      dA,
+      at: peak.foot,
+      layer,
+      returnPts,
+      forwardPts,
+      hatch,
+      tick,
+      blocker: shallow ? undefined : blockerOf(board, net, slice),
+      antipad,
+      shallow,
+      ...(viaLead ? { viaLead } : {}),
+    });
+  };
+  const netPads = board.pads.filter((pd) => sameNet(pd.net, net));
+  // The hop of a signal via is the return's layer change nearest to it, one per signal via. A
+  // layer change anywhere else (crossing a cut through other vias) is a detour, not a hop: excusing
+  // every layer change as some via's hop hid 5 mm dives to far vias.
+  const hopVias: { at: Pt; r: number }[] = [];
+  for (const v of board.vias.filter((x) => sameNet(x.net, net))) {
+    let best: ReturnVia | undefined;
+    for (const t of transitions) if (!best || dist(t.at, v.at) < dist(best.at, v.at)) best = t;
+    // The walk to the hop's ground via is excused only for the first few millimetres: a ground via
+    // 12 mm on does not make 12 mm under the trace on a plane 1 mm farther away free. Beyond that
+    // the extra height is loop area like any other.
+    if (best && !hopVias.some((x) => x.at === best!.at)) hopVias.push({ at: best.at, r: Math.min(dist(best.at, v.at) + 1, Math.max(3, 10 * h)) });
   }
   while (i < samples.length) {
       if (samples[i].d <= leave) {
@@ -429,49 +547,43 @@ function measure(board: Board, net: string, chains: ChainResult[], traces: Retur
       while (j < samples.length && samples[j].walk === walk && samples[j].d > leave) j++;
       const rejoins = j < samples.length && samples[j].walk === walk;
       if (rejoins) {
-        const slice = samples.slice(i, j);
-        const dA = areaOf(samples, i, j);
-        const h2 = h * h;
-        const antipad = singleViaAntipad(board, slice);
-        let peak = slice[0];
-        for (const p of slice) if (p.d > peak.d) peak = p;
-        const byHeight: CheckExcursion['grade'] = antipad || dA < h2 ? 'minor' : dA < 9 * h2 ? 'note' : 'flag';
-        // A thin dielectric turns a fraction of a millimetre into a flag, because the grade is
-        // the area against h². Staying within 1 mm, over less than 2.5 mm², is the return
-        // following the trace. It is not an extra loop.
-        const shallow = !antipad && byHeight !== 'minor' && peak.d < 1 && dA < 2.5;
-        const grade: CheckExcursion['grade'] = shallow ? 'minor' : byHeight;
-        const layer = peak.layer;
-        const returnPts = slice.map((p) => ({ x: p.x, y: p.y }));
-        const forwardPts = slice.map((p) => p.foot);
-        const hatch: [Pt, Pt][] = [];
-        let acc = 0;
-        for (let k = 1; k < slice.length && hatch.length < 60; k++) {
-          acc += Math.abs(slice[k].s - slice[k - 1].s);
-          if (acc >= 0.45) {
-            hatch.push([slice[k], slice[k].foot]);
-            acc = 0;
+        // Ends at a return layer change (the sample before or after it is on another layer).
+        const before = samples[i - 1];
+        const after = samples[j];
+        const inside = samples.slice(i, j).some((p, k, sl) => k > 0 && p.layer !== sl[k - 1].layer);
+        const changes = inside || (before && before.layer !== samples[i].layer) || (after && after.layer !== samples[j - 1].layer);
+        const nearHop = (p: Pt) => hopVias.some((t) => dist(t.at, p) <= 0.6);
+        if (changes && samples.slice(i, j).some(nearHop)) {
+          // The walk out to the ground via and back is the hop, graded on its own. Where the return
+          // runs under the trace on a farther plane (laterally within h), that extra height is a
+          // deviation of its own, so the slice is split there. Only a run of some length: the few
+          // millimetres round the signal via's antipad cluster are the hop itself.
+          const minRun = Math.max(3, 10 * h);
+          // Within the hop's own reach of its ground via (that via's distance to the signal via,
+          // plus a millimetre) the far-plane run is the walk to the via: the hop already counts it.
+          const under = (p: Sample) => p.lat <= h && !hopVias.some((t) => dist(p, t.at) <= t.r);
+          const runs: [number, number][] = [];
+          for (let k = i; k < j; ) {
+            let m = k;
+            while (m < j && under(samples[m])) m++;
+            if (m - k > 1 && Math.abs(samples[m - 1].s - samples[k].s) >= minRun) runs.push([k, m]);
+            k = Math.max(m, k + 1);
+            while (k < j && !under(samples[k])) k++;
           }
-        }
-        const n = { x: -peak.dir.y, y: peak.dir.x };
-        const tick: [Pt, Pt] | undefined = grade === 'minor' && !shallow
-          ? [add(peak.foot, mul(n, 0.35)), add(peak.foot, mul(n, -0.35))]
-          : undefined;
-        excursions.push({
-          grade,
-          dA,
-          at: peak.foot,
-          layer,
-          returnPts,
-          forwardPts,
-          hatch,
-          tick,
-          blocker: shallow ? undefined : blockerOf(board, net, slice),
-          antipad,
-          shallow,
-        });
+          let k = i;
+          for (const [a, b] of runs) {
+            if (a > k) emit(k, a, true);
+            emit(a, b, false);
+            k = b;
+          }
+          if (k < j) emit(k, j, true);
+        } else emit(i, j, false);
       }
-      else {
+      // A run that lasts to the end of the path, beside a pin of the net, is the lead from the
+      // receiver pin onto the plane (the far-end counterpart of the driver closure), not a
+      // stretch the solver failed to explain. A path that stops short of the trace still is.
+      // (j is past the end of this walk here: each branch of the trace is a walk of its own.)
+      else if (!netPads.some((pd) => dist(pd.at, samples[j - 1].foot) <= 1)) {
         const out = samples.slice(i, j).filter((p) => p.d > h);
         if (out.length > 1) errors.push({ at: out[Math.floor(out.length / 2)], pts: out.map((p) => ({ x: p.x, y: p.y })) });
       }
@@ -486,7 +598,7 @@ function onPath(pts: Path, p: Pt, tol: number): boolean {
 }
 
 function keptTraces(traces: ReturnTrace[], excursions: CheckExcursion[], errors: CheckError[], segs: Seg[], h: number): ReturnTrace[] {
-  const minors = excursions.filter((e) => e.grade === 'minor' && !e.shallow).map((e) => e.returnPts);
+  const minors = excursions.filter((e) => e.grade === 'minor' && !e.shallow && !e.viaLead).map((e) => e.returnPts);
   const bad = errors.map((e) => e.pts);
   const drop = (p: Pt) => {
     const d = nearestForward(p, segs).d;
@@ -520,7 +632,9 @@ function signalLayerVias(board: Board, net: string): Pt[] {
   const out: Pt[] = [];
   for (const v of board.vias) if (sameNet(v.net, net)) out.push(v.at);
   for (const p of board.pads) {
-    if (sameNet(p.net, net) && p.holeDiameter > 0 && layersAt(p.at) >= 2) out.push(p.at);
+    // A via dropped on a through-hole pad is one layer change, not two: counted twice, its return
+    // via was charged twice.
+    if (sameNet(p.net, net) && p.holeDiameter > 0 && layersAt(p.at) >= 2 && !out.some((q) => dist(q, p.at) < Math.max(0.5, p.holeDiameter))) out.push(p.at);
   }
   return out;
 }
@@ -545,7 +659,10 @@ function singleViaAntipad(board: Board, slice: Sample[]): boolean {
   };
   for (const v of board.vias) take(v.at, Math.max(0.7, v.diameter * 0.5 + 0.35));
   for (const p of board.pads) if (p.holeDiameter > 0) take(p.at, Math.max(0.7, p.holeDiameter * 0.5 + 0.35));
-  return hits.length === 1 && dist(peak, hits[0]) <= 1.6;
+  // One via, or a small group (up to three) whose antipads merge under the trace: over a few
+  // millimetres the return spreads round both sides, so the filament detour overstates it. A
+  // longer row is a slot and stays a detour (span and count limits).
+  return hits.length >= 1 && hits.length <= 3 && hits.some((h) => dist(peak, h) <= 1.6);
 }
 
 /** Distance from the via to the pad copper. Zero when the via sits in the copper. */
@@ -579,6 +696,8 @@ function closureVia(board: Board, driver: string, signalAt: Pt): Pt | undefined 
       const top = gapPastPad(v.at, pad);
       scored.push({ at: v.at, cost: dist(signalAt, v.at) + top });
     }
+    // A through-hole ground pin is its own via to every layer.
+    for (const p of pads) if (p.layer === MULTI_LAYER && p.holeDiameter > 0) scored.push({ at: p.at, cost: dist(signalAt, p.at) });
   }
   else {
     // A crystal has no ground pin. The stitching vias sit in the pour, within 100 mil of the
@@ -648,7 +767,7 @@ function hopsOf(board: Board, net: string, transitions: ReturnVia[], samples: Sa
   };
   const stitching = transitions.filter((v) => !onClosure(v));
   if (!stitching.length) return [];
-  return signals.map((sig) => {
+  const hops: CheckHop[] = signals.map((sig) => {
     let via = stitching[0];
     let distance = dist(via.at, sig);
     for (const v of stitching) {
@@ -663,6 +782,7 @@ function hopsOf(board: Board, net: string, transitions: ReturnVia[], samples: Sa
     const grade: Grade = solver?.severity === 'ok' ? 'ok' : solver?.severity === 'warn' ? (hopGrade(distance, h) === 'ok' ? 'ok' : 'note') : hopGrade(distance, h);
     return { at: via.at, distance, grade, fromSignalVia: true, near };
   });
+  return hops;
 }
 
 function nearestSample(samples: Sample[], at: Pt): Sample | undefined {
@@ -679,10 +799,18 @@ function nearestSample(samples: Sample[], at: Pt): Sample | undefined {
 }
 
 /** Loop area (path × h) over the net's baseline area (length × h). The height cancels. */
+/** A closure (decap or ground via) this close to the pin is good practice on any trace. */
+const CLOSURE_OK_MM = 3;
+/** Under this a closure is at most noted, however short the trace. */
+const CLOSURE_FLAG_MM = 6;
+
 function loopGrade(pathMm: number, netMm: number): Grade {
   if (!Number.isFinite(pathMm) || !(netMm > 0)) return 'flag';
+  // The fraction of the trace alone made a 1.6 mm decap on a 2 mm trace a flag. The loop it adds
+  // is tiny in absolute terms, so short closures are fine whatever the trace length.
+  if (pathMm <= CLOSURE_OK_MM) return 'ok';
   const frac = pathMm / netMm;
-  if (frac > 0.5) return 'flag';
+  if (frac > 0.5 && pathMm > CLOSURE_FLAG_MM) return 'flag';
   if (frac > 0.25) return 'note';
   return 'ok';
 }
@@ -718,7 +846,18 @@ function closuresOf(board: Board, net: string, driver: string | undefined, sampl
     });
   }
   else if (driver) {
-    out.push({ kind: 'gnd', at: pin?.at ?? { x: 0, y: 0 }, length: Infinity, grade: 'flag', text: `${driver} has no ground via to the reference` });
+    // A part with no ground pin on this board (a connector carrying a balanced pair, a module
+    // with only its signals wired) closes the loop off the board, through the cable or the
+    // module: the board cannot be graded for it, so it is unknown rather than flagged.
+    const ownPads = comp ? board.pads.filter((p) => p.componentId === comp.id) : [];
+    // A crystal or other passive with no ground pin still closes on the board, through the
+    // parts around it: a missing ground via there is a real finding.
+    const groundless = !!comp && !isPassive(comp) && !/^[XY]\d/i.test(comp.designator) && !ownPads.some((p) => p.net && isGroundNet(p.net));
+    out.push(
+      groundless
+        ? { kind: 'gnd', at: pin?.at ?? { x: 0, y: 0 }, length: Infinity, grade: 'unknown', text: `${driver} has no ground pin on this board: the loop closes off the board` }
+        : { kind: 'gnd', at: pin?.at ?? { x: 0, y: 0 }, length: Infinity, grade: 'flag', text: `${driver} has no ground via to the reference` },
+    );
   }
   // Computed for both drive types. The score counts it only for push-pull, so a stored check
   // can be rescored when the user changes the drive type without solving again.
@@ -773,7 +912,7 @@ function termsOf(check: Omit<NetCheck, 'terms' | 'score' | 'status' | 'rW' | 'de
     const near = '';
     terms.push({
       kind: 'deviation',
-      coef: e.antipad || e.shallow || !(share > 0) ? 0 : e.dA / share,
+      coef: e.antipad || e.shallow || e.viaLead || !(share > 0) ? 0 : e.dA / share,
       text: deviationText(e, near),
       fix: e.blocker ? `move ${e.blocker} or stitch GND across it` : 'stitch GND across the gap',
       at: e.at,
@@ -857,13 +996,13 @@ export function checkReturn(board: Board, analysis: Analysis, props: CheckProps)
   // No named driver: the via the solver closed on still belongs to the signal pad beside it.
   // The lead from that via up to the pin is the loop closing, not a detour along the trace.
   const pinAt = namedPin ?? pinNearClosure(board, analysis.net, closureAt);
-  const built = measure(board, analysis.net, analysis.chains, analysis.returnPath.traces, h, pinAt);
+  const built = measure(board, analysis.net, analysis.chains, analysis.returnPath.traces, h, pinAt, analysis.returnPath.transitions, analysis.returnPath.closureAt);
   const segs = forwardSegs(analysis.chains);
   const supplyUnknown = (analysis.findings ?? []).some((f) => f.kind === 'driver-loop' && f.message.includes('supply loop unknown'));
   const hops = hopsOf(board, analysis.net, analysis.returnPath.transitions, built.samples, h, pinAt, closureAt, analysis.findings);
   const closures = closuresOf(board, analysis.net, props.driver, built.samples, length, supplyUnknown, closureAt);
   const kept = keptTraces(analysis.returnPath.traces, built.excursions, built.errors, segs, h);
-  const sumA = built.excursions.reduce((s, e) => s + (e.antipad || e.shallow ? 0 : e.dA), 0);
+  const sumA = built.excursions.reduce((s, e) => s + (e.antipad || e.shallow || e.viaLead ? 0 : e.dA), 0);
   const r = length > 0 && h > 0 ? sumA / (length * h) : 0;
   const pin = props.pin;
   const partial = {

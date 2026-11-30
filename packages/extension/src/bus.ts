@@ -78,6 +78,15 @@ export interface PublicHfResult {
 	status?: 'Good' | 'Fair' | 'Needs work';
 	r?: number;
 	rW?: number;
+	/** How the score was reached: the deductions (points off, with the fix) and every graded item. */
+	scoring?: {
+		driver: string;
+		edge: string;
+		drive: string;
+		lengthMm: number;
+		deductions: { points: number; text: string; fix: string; at: Pt }[];
+		findings: { type: string; at: Pt; value: string; grade: string; text: string }[];
+	};
 }
 
 export interface PublicDcResult {

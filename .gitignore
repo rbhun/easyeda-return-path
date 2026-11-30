@@ -11,3 +11,6 @@ debug.log
 # run files from the extension (Set Run Folder... target) and the agent-runs worktree of scripts/agent-sync.mjs
 /agent-runs/
 /.agent-runs-branch/
+
+# A real board for packages/cli/test/real-board.test.ts (set RP_BOARD, default sample/PCB1.epro); kept out of the repository
+/sample/

@@ -75,7 +75,9 @@ test('edge class and drive type are guessed from the name', () => {
 
 test('an offset of a few millimetres is a note, and a small one is only a tick', () => {
   const forward: Path = [{ x: 0, y: 0 }, { x: 40, y: 0 }];
-  const noted: Path = [{ x: 0, y: 0 }, { x: 10, y: 0 }, { x: 10, y: 1.2 }, { x: 20, y: 1.2 }, { x: 20, y: 0 }, { x: 40, y: 0 }];
+  // h = 1.6 mm: the excursion counts the filament separation beyond h, hypot(d, h) − h. A 1.2 mm
+  // offset adds 0.4 mm of a 1.6 mm loop and is not one; 2.5 mm is.
+  const noted: Path = [{ x: 0, y: 0 }, { x: 10, y: 0 }, { x: 10, y: 2.5 }, { x: 20, y: 2.5 }, { x: 20, y: 0 }, { x: 40, y: 0 }];
   const { board, analysis } = bare(forward, noted);
   const check = checkReturn(board, analysis, { edge: 'normal', drive: 'push-pull' });
   assert.equal(check.excursions.length, 1);
@@ -86,7 +88,7 @@ test('an offset of a few millimetres is a note, and a small one is only a tick',
   assert.equal(check.score, Math.round(100 / (1 + check.rW)));
   assert.ok(check.kept.some((t) => t.pts.some((p) => p.y > 1)), 'a note keeps its detour');
 
-  const minor: Path = [{ x: 0, y: 0 }, { x: 10, y: 0 }, { x: 10, y: 0.5 }, { x: 12, y: 0.5 }, { x: 12, y: 0 }, { x: 40, y: 0 }];
+  const minor: Path = [{ x: 0, y: 0 }, { x: 10, y: 0 }, { x: 10, y: 1.5 }, { x: 12, y: 1.5 }, { x: 12, y: 0 }, { x: 40, y: 0 }];
   const small = bare(forward, minor);
   const m = checkReturn(small.board, small.analysis, { edge: 'normal', drive: 'open-drain' });
   assert.equal(m.excursions.length, 1);
@@ -178,7 +180,7 @@ test('the ground via in the exposed pad closes the loop, graded against the trac
   assert.equal(check.closures.find((c) => c.kind === 'vdd')?.grade, 'flag');
 });
 
-test('the decap is measured from the supply pin nearest the signal pin', () => {
+test('a decap at another pin of the same rail counts: the rail pins are bonded together inside', () => {
   const forward: Path = [{ x: 0, y: 0 }, { x: 10, y: 0 }];
   const ret: Path = [{ x: 0, y: 0 }, { x: 10, y: 0 }];
   const { board, analysis } = bare(forward, ret, 0.2);
@@ -200,8 +202,11 @@ test('the decap is measured from the supply pin nearest the signal pin', () => {
   board.vias = [{ id: 'gv', net: 'GND', at: { x: 0, y: -0.8 }, drill: 0.2, diameter: 0.4, stitching: true }];
   const check = checkReturn(board, analysis, { driver: 'U1', edge: 'normal', drive: 'push-pull' });
   const vdd = check.closures.find((c) => c.kind === 'vdd');
-  assert.ok(vdd && vdd.length > 6, `decap length ${vdd?.length}`);
-  assert.equal(vdd!.grade, 'flag');
+  // C1 sits beside VDD pin vb, 8 mm from the signal pin. U2 on the R-Com board had C53 beside
+  // 3V3 pin 6 and was scored against pin 30 instead (5.3 mm, -60).
+  assert.ok(vdd && vdd.length < 1, `decap length ${vdd?.length}`);
+  assert.equal(vdd!.grade, 'ok');
+  assert.match(vdd!.text, /C1/);
 });
 
 test('a via already on the ground pad is not a missing via, and the decap note stays', () => {
@@ -221,8 +226,9 @@ test('a via already on the ground pad is not a missing via, and the decap note s
     pad('s', 'SIG', { x: 0, y: 0 }, 'OUT', 'u1'),
     gndPad,
     pad('v', '3V3', { x: 0.2, y: 0.2 }, 'VDD', 'u1'),
-    pad('ca', '3V3', { x: 3, y: 0.5 }, '1', 'c1'),
-    pad('cb', 'GND', { x: 3, y: 1.2 }, '2', 'c1'),
+    // 4 mm from the supply pin: past the 3 mm that is always fine, so still a note on a 10 mm trace.
+    pad('ca', '3V3', { x: 4.2, y: 0.5 }, '1', 'c1'),
+    pad('cb', 'GND', { x: 4.2, y: 1.2 }, '2', 'c1'),
   ];
   board.vias = [{ id: 'gv', net: 'GND', at: { x: 0, y: -3 }, drill: 0.3, diameter: 0.6, stitching: true }];
   const check = checkReturn(board, analysis, { driver: 'U1', edge: 'normal', drive: 'push-pull' });

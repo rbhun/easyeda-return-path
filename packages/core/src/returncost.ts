@@ -267,11 +267,17 @@ function pickClosure(
   signalAt: Pt | undefined,
   board: Board,
   nodeOf: (li: number, c: number) => number,
-): { nodes: number[]; at?: Pt; top: Path; topLayer: number } {
-  const none = { nodes: [] as number[], top: [] as Path, topLayer: 0 };
+): { nodes: number[]; at?: Pt; top: Path; topLayer: number; cands: { node: number; at: Pt; cost: number; top: () => Path }[] } {
+  const none = { nodes: [] as number[], top: [] as Path, topLayer: 0, cands: [] };
   if (!pads.length || !signalAt) return none;
   const padNets = new Set(pads.map((p) => p.net).filter((n): n is string => !!n));
-  const vias = board.vias.filter((v) => !!v.net && pads.some((p) => p.net && sameNet(v.net, p.net)));
+  // A through-hole ground pin joins every layer itself: it is a closure via at the pin, with
+  // no lead on top. Leaving it out sent the return to the nearest real via, 16 mm away.
+  const thPads = pads.filter((p) => p.layer === MULTI_LAYER && p.holeDiameter > 0 && !!p.net);
+  const vias = [
+    ...board.vias.filter((v) => !!v.net && pads.some((p) => p.net && sameNet(v.net, p.net))),
+    ...thPads.map((p) => ({ at: p.at, net: p.net!, diameter: Math.max(p.holeDiameter + 0.3, 0.6) })),
+  ];
   if (!vias.length) return none;
   const N = g.nx * g.ny;
   const ref = layers[refLi];
@@ -315,17 +321,20 @@ function pickClosure(
   if (!pool.length) return none;
   const best = pool[0].cost;
   const kept = joined.length ? pool.filter((s) => s.cost <= best * 1.5 + 1e-9) : [pool[0]];
-  let topPath: Path = [];
-  if (top && topSeed.some((s) => s) && pool[0].topC >= 0) {
-    topPath = traceToSeed(topSeed, top.copper, g, pool[0].topC);
-    const home = pads.filter((p) => p.net && padNets.has(p.net)).sort((a, b) => dist(a.at, pool[0].at) - dist(b.at, pool[0].at))[0];
-    if (home && (!topPath.length || dist(topPath[0], home.at) > 0.15)) topPath.unshift(home.at);
-  }
+  const topFor = (pick: (typeof pool)[number]): Path => {
+    if (!top || !topSeed.some((s) => s) || pick.topC < 0) return [];
+    const path = traceToSeed(topSeed, top.copper, g, pick.topC);
+    const home = pads.filter((p) => p.net && padNets.has(p.net)).sort((a, b) => dist(a.at, pick.at) - dist(b.at, pick.at))[0];
+    if (home && (!path.length || dist(path[0], home.at) > 0.15)) path.unshift(home.at);
+    return path;
+  };
   return {
     nodes: kept.map((s) => nodeOf(refLi, s.cell)),
     at: pool[0].at,
-    top: topPath,
+    top: topFor(pool[0]),
     topLayer: top?.id ?? ref.id,
+    // The search may start from any kept via; the lead drawn on top must be the one to that via.
+    cands: kept.map((s) => ({ node: nodeOf(refLi, s.cell), at: s.at, cost: s.cost, top: () => topFor(s) })),
   };
 }
 
@@ -666,6 +675,76 @@ function collapseTightHairpinsOnce<T extends Pt>(
   return pts;
 }
 
+/**
+ * The signal's track tree as branches from the driver pin: first the run to the farthest end
+ * (along the copper; to `prefer` when it is an end), then every other end from the junction
+ * where it leaves the part already listed. Each branch starts at a vertex of an earlier one.
+ */
+function traceBranches(tracks: Track[], from: Pt, prefer?: Pt): Pt[][] {
+  const key = (p: Pt) => `${Math.round(p.x * 50)},${Math.round(p.y * 50)}`;
+  const pos = new Map<string, Pt>();
+  const adj = new Map<string, { to: string; len: number }[]>();
+  for (const t of tracks) {
+    const ka = key(t.a);
+    const kb = key(t.b);
+    pos.set(ka, pos.get(ka) ?? t.a);
+    pos.set(kb, pos.get(kb) ?? t.b);
+    if (ka === kb) continue;
+    const len = dist(t.a, t.b);
+    (adj.get(ka) ?? adj.set(ka, []).get(ka)!).push({ to: kb, len });
+    (adj.get(kb) ?? adj.set(kb, []).get(kb)!).push({ to: ka, len });
+  }
+  let root = '';
+  for (const [k, p] of pos) if (!root || dist(p, from) < dist(pos.get(root)!, from)) root = k;
+  if (!root) return [];
+  // Shortest copper distance from the driver (Dijkstra; nets are small).
+  const far = new Map<string, number>([[root, 0]]);
+  const prev = new Map<string, string>();
+  const open = new Set([root]);
+  while (open.size) {
+    let k = '';
+    for (const o of open) if (!k || far.get(o)! < far.get(k)!) k = o;
+    open.delete(k);
+    for (const e of adj.get(k) ?? []) {
+      const nd = far.get(k)! + e.len;
+      if (nd < (far.get(e.to) ?? Infinity)) {
+        far.set(e.to, nd);
+        prev.set(e.to, k);
+        open.add(e.to);
+      }
+    }
+  }
+  const ends = [...far.keys()].filter((k) => k !== root && (adj.get(k)?.length ?? 0) <= 1);
+  if (!ends.length) return [];
+  let main = ends.reduce((a, b) => (far.get(b)! > far.get(a)! ? b : a));
+  if (prefer) {
+    const near = ends.filter((k) => dist(pos.get(k)!, prefer) <= 0.5);
+    if (near.length) main = near.reduce((a, b) => (far.get(b)! > far.get(a)! ? b : a));
+  }
+  const listed = new Set<string>([root]);
+  const out: Pt[][] = [];
+  const add = (end: string) => {
+    const chain: string[] = [];
+    let k: string | undefined = end;
+    while (k !== undefined && !listed.has(k)) {
+      chain.push(k);
+      k = prev.get(k);
+    }
+    if (k === undefined) return;
+    chain.push(k);
+    chain.reverse();
+    // A stub under half a millimetre past its junction is a pad fanout, not a branch.
+    let len = 0;
+    for (let i = 1; i < chain.length; i++) len += dist(pos.get(chain[i - 1])!, pos.get(chain[i])!);
+    if (out.length && len < 0.5) return;
+    for (const c of chain) listed.add(c);
+    out.push(chain.map((c) => pos.get(c)!));
+  };
+  add(main);
+  for (const e of ends.sort((a, b) => far.get(b)! - far.get(a)!)) if (!listed.has(e)) add(e);
+  return out;
+}
+
 /** The signal's tracks in order from the driver pin to the receiver pin. */
 function orderTrace(tracks: Track[], from: Pt, to: Pt): Pt[] {
   const key = (p: Pt) => `${Math.round(p.x * 50)},${Math.round(p.y * 50)}`;
@@ -881,6 +960,8 @@ export function* solveReturnCost(board: Board, signal: string, ref: Map<number, 
   // and the next one too when it is within 1.5×.
   const closurePick = pickClosure(g, layers, refLi, topLi, startPads, driverPad?.at, board, node);
   const starts: number[] = [...closurePick.nodes];
+  const bestLead = Math.min(...closurePick.cands.map((c) => c.cost), Infinity);
+  const startPen = new Map(closurePick.cands.map((c) => [c.node, (c.cost - bestLead) * (1 + eps)] as const));
   if (!starts.length) {
     for (const pad of startPads)
       for (let li = 0; li < layers.length; li++) {
@@ -901,9 +982,18 @@ export function* solveReturnCost(board: Board, signal: string, ref: Map<number, 
   // Vertices in order from the driver pin to the receiver pin. A single search to the far end would
   // skip a fold of the trace, since a later part of it is also at distance zero. Each vertex is a
   // goal, so the trace is followed and a gap is only the detour between the vertices it separates.
-  const waypoints = orderTrace(tracks, beginPt, endPt).filter((p, i, a) => i === 0 || dist(p, a[i - 1]) > cell);
-  if (!waypoints.length) waypoints.push(endPt);
-  if (dist(waypoints[waypoints.length - 1], endPt) > cell) waypoints.push(endPt);
+  // Every branch of the trace carries return current under it: the main run to the receiver,
+  // then each other branch from its junction (a series resistor, a second load, a test point).
+  // Only the run to the farthest non-passive pin was solved, so a trace ending in a resistor or
+  // a coupling cap had most of its length without any return.
+  const dedupe = (pts: Pt[]) => pts.filter((p, i, a) => i === 0 || dist(p, a[i - 1]) > cell);
+  const branches = traceBranches(tracks, beginPt, receiverPad?.at).map(dedupe).filter((b) => b.length > 1);
+  if (!branches.length) {
+    const only = dedupe(orderTrace(tracks, beginPt, endPt));
+    if (!only.length) only.push(endPt);
+    if (dist(only[only.length - 1], endPt) > cell) only.push(endPt);
+    branches.push(only);
+  }
 
   const steps: [number, number][] = [
     [1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1],
@@ -922,48 +1012,118 @@ export function* solveReturnCost(board: Board, signal: string, ref: Map<number, 
   };
   // The goal of a vertex is the copper cell nearest to it, not every cell within that distance:
   // a wide disk would let the path arrive on a different part of the trace.
-  const goalsFor = (pt: Pt, maxDist: number): { nodes: Set<number>; slack: number } | null => {
-    let bestD = Infinity;
-    let bestLi = -1;
-    let bestC = -1;
-    for (let rad = cell; bestC < 0 && rad / 2 <= maxDist + 1e-9; rad *= 2)
-      for (let li = 0; li < layers.length; li++) {
-        const c = nearestCell(g, layers[li].copper, pt, rad);
-        if (c < 0) continue;
-        const d = dist(cellCentre(g, c % g.nx, Math.floor(c / g.nx)), pt);
-        if (d < bestD) {
-          bestD = d;
-          bestLi = li;
-          bestC = c;
-        }
+  // The goal of a vertex is the copper cell nearest to it on each ground layer, not every cell
+  // within that distance: a wide disk would let the path arrive on a different part of the trace.
+  // Every layer whose nearest cell is about as close counts, so the search, which prices the
+  // plane's distance from the signal, picks the layer. Taking only the overall nearest cell let a
+  // tie go to the first layer (Top), and the return was forced up there.
+  const goalsFor = (pt: Pt, maxDist: number, prefer?: number, stay: number[] = []): { nodes: Set<number>; slack: number } | null => {
+    const near: { li: number; c: number; d: number }[] = [];
+    for (let li = 0; li < layers.length; li++) {
+      let found = -1;
+      for (let rad = cell; found < 0 && rad / 2 <= maxDist + 1e-9; rad *= 2) found = nearestCell(g, layers[li].copper, pt, rad);
+      if (found < 0) continue;
+      const d = dist(cellCentre(g, found % g.nx, Math.floor(found / g.nx)), pt);
+      if (d <= maxDist) near.push({ li, c: found, d });
+    }
+    if (!near.length) return null;
+    // The return arrives on the plane nearest in z to the signal layer that has copper here: the
+    // plane under a Top trace, not a pour 1.5 mm away. The search then has to find the ground via
+    // that gets it there. Only with no other plane does the signal's own layer (coplanar) count.
+    // A plane across thick dielectric (a 2-layer board's other side, 1.5 mm away) loses to the
+    // coplanar pour beside the trace: there the pick is by separation, lateral or through the core.
+    let pick = near;
+    if (prefer !== undefined) {
+      const pz = board.stackup.copper.find((l) => l.id === prefer)?.z ?? sigZ;
+      const dzOf = (n: { li: number }) => Math.abs(layers[n.li].z - pz);
+      const planes = near.filter((n) => layers[n.li].id !== prefer && dzOf(n) <= 0.5);
+      if (planes.length) {
+        const dzMin = Math.min(...planes.map(dzOf));
+        pick = planes.filter((n) => dzOf(n) <= dzMin + 1e-6);
+      } else {
+        const sep = (n: { li: number; d: number }) => (layers[n.li].id === prefer ? n.d : Math.hypot(n.d, dzOf(n)));
+        const sMin = Math.min(...near.map(sep));
+        pick = near.filter((n) => sep(n) <= sMin + Math.max(0.25, 2 * cell));
       }
-    if (bestC < 0 || bestD > maxDist) return null;
-    const at = cellCentre(g, bestC % g.nx, Math.floor(bestC / g.nx));
+    }
+    const bestD = Math.min(...pick.map((n) => n.d));
+    // The plane the return is already on also ends this leg (when it has copper here and is not
+    // the signal's own layer): forcing a hop onto a scrap of the nearer plane sent the return
+    // to the nearest via and back. The cost charges the farther plane, so the search still hops
+    // when the nearer plane is worth it.
+    const keep = pick.filter((n) => n.d <= bestD + Math.max(0.25, 2 * cell));
+    for (const n of near) if (stay.includes(n.li) && layers[n.li].id !== prefer && !keep.includes(n) && n.d <= Math.max(0.3, bestD + 2 * cell)) keep.push(n);
     const nodes = new Set<number>();
-    const i0 = Math.max(0, Math.floor((at.x - cell - g.x0) / cell));
-    const i1 = Math.min(g.nx - 1, Math.ceil((at.x + cell - g.x0) / cell));
-    const j0 = Math.max(0, Math.floor((at.y - cell - g.y0) / cell));
-    const j1 = Math.min(g.ny - 1, Math.ceil((at.y + cell - g.y0) / cell));
-    for (let j = j0; j <= j1; j++)
-      for (let i = i0; i <= i1; i++) {
-        const k = j * g.nx + i;
-        if (layers[bestLi].copper[k] && dist(cellCentre(g, i, j), at) <= cell * 1.5) nodes.add(node(bestLi, k));
-      }
+    for (const { li, c } of keep) {
+      const at = cellCentre(g, c % g.nx, Math.floor(c / g.nx));
+      const i0 = Math.max(0, Math.floor((at.x - cell - g.x0) / cell));
+      const i1 = Math.min(g.nx - 1, Math.ceil((at.x + cell - g.x0) / cell));
+      const j0 = Math.max(0, Math.floor((at.y - cell - g.y0) / cell));
+      const j1 = Math.min(g.ny - 1, Math.ceil((at.y + cell - g.y0) / cell));
+      for (let j = j0; j <= j1; j++)
+        for (let i = i0; i <= i1; i++) {
+          const k = j * g.nx + i;
+          if (layers[li].copper[k] && dist(cellCentre(g, i, j), at) <= cell * 1.5) nodes.add(node(li, k));
+        }
+    }
     return nodes.size ? { nodes, slack: cell } : null;
   };
 
-  const raw: Raw[] = [];
+  let raw: Raw[] = [];
+  const raws: Raw[][] = [];
   let frontier = starts;
-  for (let wi = 0; wi < waypoints.length; wi++) {
+  // Where the return was at each vertex it reached: a later branch starts from its junction.
+  const passed: { at: Pt; frontier: number[] }[] = [];
+  // Per stretch of the trace: its signal layer's vertical penalty per ground layer. A return on a
+  // plane farther from the signal layer than the nearest ground plane encloses (dz - dzMin) more
+  // area per millimetre, so it costs that much more. Without this the search swapped planes for
+  // free wherever a via sat on the trace (a Bottom trace returning on Top).
+  const stretch = (sa: Pt, sb: Pt) => {
+    const mid = { x: (sa.x + sb.x) / 2, y: (sa.y + sb.y) / 2 };
+    const layer = project(lines, mid)?.line.layer ?? signalLayer;
+    const z = board.stackup.copper.find((l) => l.id === layer)?.z ?? sigZ;
+    const dzs = layers.map((l) => Math.abs(l.z - z));
+    const dzMin = Math.min(...layers.map((l, li) => (l.id === layer ? Infinity : dzs[li])));
+    const hh = Number.isFinite(dzMin) && dzMin > 0.01 ? dzMin : h;
+    // Separation of the forward and return filaments, per layer: hypot(d, dz). The cost per mm is
+    // the loop area beyond the ideal (the nearest plane right under the trace), over h.
+    const dzl = layers.map((l, li) => (l.id === layer ? 0 : dzs[li]));
+    const base = Number.isFinite(dzMin) ? dzMin : 0;
+    return { sa, sb, h: hh, dzl, base };
+  };
+  // Index of the last vertex the return reached. A vertex in a gap is skipped, and the next
+  // search is then costed against every stretch since, not only the last short one.
+  for (const [bi, waypoints] of branches.entries()) {
+  if (bi > 0) {
+    let best: (typeof passed)[number] | undefined;
+    for (const q of passed) if (!best || dist(q.at, waypoints[0]) < dist(best.at, waypoints[0])) best = q;
+    if (!best || dist(best.at, waypoints[0]) > 2) continue;
+    frontier = best.frontier;
+    raw = [];
+  }
+  let reached = 0;
+  for (let wi = bi > 0 ? 1 : 0; wi < waypoints.length; wi++) {
     const wp = waypoints[wi];
-    // Cost against this segment only, so a later fold of the trace is not a free shortcut back to an earlier vertex.
-    const sa = wi === 0 ? wp : waypoints[wi - 1];
-    const sb = wi === 0 ? (waypoints[1] ?? wp) : wp;
-    const segD = (p: Pt) => distPointSeg(p, sa, sb);
+    // Cost against these stretches only, so a later fold of the trace is not a free shortcut back to an earlier vertex.
+    const segs = wi === 0
+      ? [stretch(wp, waypoints[1] ?? wp)]
+      : waypoints.slice(Math.min(reached, wi - 1), wi + 1).slice(1).map((p, k) => stretch(waypoints[Math.min(reached, wi - 1) + k], p));
+    const costAt = (li: number, p: Pt) => {
+      let best = Infinity;
+      for (const sg of segs) {
+        const d = distPointSeg(p, sg.sa, sg.sb);
+        const dz = sg.dzl[li];
+        // On the nearest plane keep the linear d/h (it follows the trace tightly); elsewhere the
+        // extra separation over that ideal.
+        const c = dz <= sg.base + 1e-9 && dz > 0 ? d / sg.h : Math.max(d / sg.h, (Math.hypot(d, dz) - sg.base) / sg.h);
+        if (c < best) best = c;
+      }
+      return best;
+    };
     // On copper, the return is the forward projection on the closest GND plane that covers it
     // (any plane is valid; nearer in z wins, so Bottom → Inner2 over Inner1). A gap falls through
     // to the search, whose cost also prefers the closer plane.
-    if (wi > 0) {
+    if (wi > 0 && reached === wi - 1) {
       const prev = waypoints[wi - 1];
       const zOf = (id: number | undefined) => board.stackup.copper.find((l) => l.id === id)?.z ?? sigZ;
       // Layer of this stretch: the chain under the midpoint. Via junctions sit on two layers, so
@@ -975,7 +1135,13 @@ export function* solveReturnCost(board: Board, signal: string, ref: Map<number, 
       let coverZ = Infinity;
       const viaHop = hopBetweenVias(board, prev, wp);
       const nearestDz = Math.min(...layers.map((l) => Math.abs(l.z - z)));
+      // Only the nearest plane may take the projection. A farther plane that happens to cover the
+      // whole stretch is not the reference; a gap in the nearest plane goes to the search.
+      const hasNear = (li: number) => nearestCell(g, layers[li].copper, mid, 1.0) >= 0;
+      const planeDz = layers.map((l, li) => (l.id !== sigLayer && hasNear(li) ? Math.abs(l.z - z) : Infinity));
+      const nearestPlane = Math.min(...planeDz);
       for (let li = 0; li < layers.length; li++) {
+        if (Number.isFinite(nearestPlane) && planeDz[li] > nearestPlane + 1e-9) continue;
         const sheet = sheets.get(layers[li].id) ?? [];
         // Antipads at a via-to-via hop break the strict check. Only the plane nearest in z may then
         // cover it open; a farther plane must cover strictly, else the search keeps the return on
@@ -990,7 +1156,10 @@ export function* solveReturnCost(board: Board, signal: string, ref: Map<number, 
           cover = li;
         }
       }
-      if (cover >= 0) {
+      // The projection is only valid on the plane the return is already on. Writing it onto another
+      // plane changed layer with no via (a broken line in the overlay); the search finds the via.
+      const onCover = cover >= 0 && frontier.some((f) => Math.floor(f / N) === cover);
+      if (cover >= 0 && onCover) {
         const n = Math.max(1, Math.ceil(dist(prev, wp) / cell));
         for (let s = 1; s <= n; s++) {
           const p = { x: prev.x + ((wp.x - prev.x) * s) / n, y: prev.y + ((wp.y - prev.y) * s) / n };
@@ -1005,21 +1174,47 @@ export function* solveReturnCost(board: Board, signal: string, ref: Map<number, 
         let c = nearestCell(g, layers[cover].copper, inset, cell * 4);
         if (c < 0) c = nearestCell(g, layers[cover].copper, wp, cell * 8);
         if (c >= 0) frontier = [node(cover, c)];
+        reached = wi;
+        passed.push({ at: wp, frontier });
         continue;
       }
     }
     if (!frontier.length) break;
     // A vertex sitting in a gap (no ground within 0.3 mm) is not a stop: the detour is between the
     // grounded vertices on either side, and diving into the nearest dead-end cell makes a hairpin.
-    const goal = goalsFor(wp, wi === 0 || wi === waypoints.length - 1 ? 4 : 0.3);
+    const lastSeg = segs[segs.length - 1];
+    const goalLayer = project(lines, { x: (lastSeg.sa.x + lastSeg.sb.x) / 2, y: (lastSeg.sa.y + lastSeg.sb.y) / 2 })?.line.layer;
+    // The first vertex is the driver pin: the closure pick already chose its layer.
+    // A signal via is a stop even though its antipad clears the plane round it: skipping it let
+    // the next leg cut across the corner, scored against the nearest of several trace stretches.
+    const sigVia = board.vias.find((v) => !!v.net && sameNet(v.net, signal) && dist(v.at, wp) < cell);
+    const reach = wi === 0 || wi === waypoints.length - 1 ? 4 : sigVia ? Math.max(0.3, sigVia.diameter / 2 + 0.6) : 0.3;
+    // Staying on the plane the return is on is allowed only where the nearer plane is a scrap
+    // along this stretch (under half of it on copper): a solid nearer plane must take it.
+    const prevWp = waypoints[Math.max(0, wi - 1)];
+    const scrap = (li: number) => {
+      const n = Math.max(2, Math.ceil(dist(prevWp, wp) / cell));
+      let on = 0;
+      for (let k = 0; k <= n; k++) {
+        const q = { x: prevWp.x + ((wp.x - prevWp.x) * k) / n, y: prevWp.y + ((wp.y - prevWp.y) * k) / n };
+        if (nearestCell(g, layers[li].copper, q, cell * 1.5) >= 0) on++;
+      }
+      return on / (n + 1) < 0.5;
+    };
+    const goalZ = board.stackup.copper.find((l) => l.id === goalLayer)?.z ?? sigZ;
+    const nearer = layers.map((l, li) => li).filter((li) => layers[li].id !== goalLayer && Math.abs(layers[li].z - goalZ) <= 0.5);
+    const onLayers = wi > 0 && nearer.length && nearer.every(scrap) ? [...new Set(frontier.map((f) => Math.floor(f / N)))] : [];
+    const goal = goalsFor(wp, reach, wi === 0 ? undefined : goalLayer, onLayers);
     if (!goal) continue;
     wipe();
     const heap = new Heap();
     for (const s of frontier) {
       if (gScore[s] === Infinity) touched.push(s);
-      gScore[s] = 0;
+      // A closure via farther than the best starts behind by its longer lead (as a stretch of
+      // return about h from the trace): free starts let the search take a via 6 mm from the pin.
+      gScore[s] = wi === 0 ? (startPen.get(s) ?? 0) : 0;
       parent[s] = -1;
-      heap.push(s, eps * Math.max(0, dist(cellOf(g, s % N), wp) - goal.slack));
+      heap.push(s, gScore[s] + eps * Math.max(0, dist(cellOf(g, s % N), wp) - goal.slack));
     }
     let hit = -1;
     for (let n = 0; heap.size; n++) {
@@ -1044,7 +1239,7 @@ export function* solveReturnCost(board: Board, signal: string, ref: Map<number, 
         if (dx && dy && (!copper[y * g.nx + qx] || !copper[qy * g.nx + x])) continue;
         const step = Math.hypot(dx, dy) * cell;
         const nid = node(li, nc);
-        const ng = gScore[id] + step * (eps + (segD(cellCentre(g, x, y)) + segD(cellCentre(g, qx, qy))) / 2 / h);
+        const ng = gScore[id] + step * (eps + (costAt(li, cellCentre(g, x, y)) + costAt(li, cellCentre(g, qx, qy))) / 2);
         if (ng < gScore[nid]) {
           if (gScore[nid] === Infinity) touched.push(nid);
           gScore[nid] = ng;
@@ -1063,6 +1258,7 @@ export function* solveReturnCost(board: Board, signal: string, ref: Map<number, 
       }
     }
     if (hit < 0) continue;
+    reached = wi;
     const leg: Raw[] = [];
     for (let id = hit; id >= 0; id = parent[id]) {
       const c = id % N;
@@ -1074,15 +1270,30 @@ export function* solveReturnCost(board: Board, signal: string, ref: Map<number, 
     const skip = raw.length && dist(raw[raw.length - 1], leg[0]) < 1e-6 ? 1 : 0;
     for (let i = skip; i < leg.length; i++) raw.push(leg[i]);
     frontier = [hit];
+    passed.push({ at: wp, frontier });
   }
-  if (raw.length < 2) return null;
+  if (raw.length > 1) raws.push(raw);
+  else if (bi === 0) return null;
+  }
+  const drawns: ReturnType<typeof post>[] = [];
+  for (const [ri, raw] of raws.entries()) {
   // A later stop can sit in a dead-end pocket of the pour. The search is then forced in and back
   // out through the same cells: a 180 with no enclosed area. Dropping that loop leaves the path
   // that actually continues. A real detour goes around and does not come back through its entrance.
   // When entry and exit use different cells, dropRevisits misses it; collapseTightHairpins then
   // removes any ~180° fold whose span is under a few tens of mil.
-  let route = collapseTightHairpins(dropRevisits(raw), HAIRPIN_SPAN_MM, (a, b) => a.layer === b.layer);
-  if (closurePick.top.length) {
+  const sameLayer = (a: Raw, b: Raw) => a.layer === b.layer;
+  // Dropping a bounce can leave the walk to that via and back on one layer: a hairpin again.
+  let route = collapseTightHairpins(dropRevisits(dropBounces(collapseTightHairpins(dropRevisits(raw), HAIRPIN_SPAN_MM, sameLayer))), HAIRPIN_SPAN_MM, sameLayer);
+  if (ri === 0 && closurePick.cands.length > 1) {
+    let pick = closurePick.cands[0];
+    for (const c of closurePick.cands) if (dist(cellOf(g, c.node % N), raw[0]) < dist(cellOf(g, pick.node % N), raw[0])) pick = c;
+    if (closurePick.at && dist(pick.at, closurePick.at) > 1e-6) {
+      closurePick.at = pick.at;
+      closurePick.top = pick.top();
+    }
+  }
+  if (ri === 0 && closurePick.top.length) {
     const dAt = (p: Pt) => {
       const i = Math.floor((p.x - g.x0) / cell);
       const j = Math.floor((p.y - g.y0) / cell);
@@ -1093,13 +1304,21 @@ export function* solveReturnCost(board: Board, signal: string, ref: Map<number, 
     route = [...head, ...rest];
   }
 
-  const drawn = post(route, lines, h, cell, sheets);
+  const one = post(route, lines, h, cell, sheets);
   if (closurePick.at) {
     const at = closurePick.at;
-    drawn.vias = drawn.vias.filter((v) => dist(v.at, at) > 0.75);
+    one.vias = one.vias.filter((v) => dist(v.at, at) > 0.75);
   }
+  drawns.push(one);
+  }
+  const drawn = {
+    pts: drawns.flatMap((d) => d.pts),
+    marks: drawns.flatMap((d) => d.marks),
+    detours: drawns.flatMap((d) => d.detours),
+    vias: drawns.flatMap((d) => d.vias),
+  };
   const notes: CostReport['notes'] = [];
-  const length = drawn.pts.reduce((s, p, i) => (i ? s + dist(p, drawn.pts[i - 1]) : 0), 0);
+  const length = drawns.reduce((sum, d) => sum + d.pts.reduce((s, p, i) => (i ? s + dist(p, d.pts[i - 1]) : 0), 0), 0);
   if (drawn.pts.length) notes.push({ severity: 'ok', kind: 'return-length', message: `Return path ${length.toFixed(1)} mm`, at: drawn.pts[0] });
   const mil2 = (mm2: number) => mm2 / (MIL * MIL);
   for (const m of drawn.marks) {
@@ -1124,16 +1343,99 @@ export function* solveReturnCost(board: Board, signal: string, ref: Map<number, 
   const layerOf = (p: Pt) => project(lines, p)?.line.layer ?? signalLayer;
   const traces: CostTrace[] = [];
   let run: { layer: number; detour: boolean; pts: Path } | null = null;
-  for (const p of drawn.tagged) {
+  // Pieces meet: a new piece starts where the last one ended, and at a layer change both end at
+  // the centre of the via (or through-hole ground pad) that joins them. Split apart, the line
+  // looked broken at every via and at every end of a detour.
+  const joinAt = (a: Pt, b: Pt): Pt => {
+    const mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+    let best: Pt = mid;
+    let bd = Math.max(1, dist(a, b));
+    for (const v of board.vias) if (nets.has(v.net) && dist(v.at, mid) < bd) (best = v.at), (bd = dist(v.at, mid));
+    for (const pd of board.pads) if (pd.layer === MULTI_LAYER && pd.net && nets.has(pd.net) && dist(pd.at, mid) < bd) (best = pd.at), (bd = dist(pd.at, mid));
+    return best;
+  };
+  // A branch starts on the return already drawn: its search began at the raw frontier at the
+  // junction, which the drawn line may have been snapped away from by up to a millimetre or two.
+  const onDrawn = (p: Pt & { layer: number }): Pt | undefined => {
+    let best: Pt | undefined;
+    let bd = 2.5;
+    for (const t of traces) {
+      if (t.layer !== p.layer) continue;
+      for (let i = 1; i < t.pts.length; i++) {
+        const a = t.pts[i - 1];
+        const b = t.pts[i];
+        const vx = b.x - a.x;
+        const vy = b.y - a.y;
+        const L = vx * vx + vy * vy;
+        const u = L ? Math.max(0, Math.min(1, ((p.x - a.x) * vx + (p.y - a.y) * vy) / L)) : 0;
+        const q = { x: a.x + u * vx, y: a.y + u * vy };
+        if (dist(q, p) < bd) (bd = dist(q, p)), (best = q);
+      }
+    }
+    return best;
+  };
+  for (const [di, d] of drawns.entries()) {
+  if (run && run.pts.length > 1) traces.push({ layer: run.layer, signalLayer: layerOf(run.pts[0]), pts: straighten(run.pts, cell * 0.6), ...(run.detour ? { detour: true } : {}) });
+  run = null;
+  const first = d.tagged[0];
+  const join = di > 0 && first ? onDrawn(first) : undefined;
+  if (join && first && dist(join, first) > 1e-4) run = { layer: first.layer, detour: first.detour, pts: [join] };
+  for (const p of d.tagged) {
     if (!run || run.layer !== p.layer || run.detour !== p.detour) {
+      const cur = run as { layer: number; detour: boolean; pts: Path } | null;
+      const prev: Pt | undefined = cur ? cur.pts[cur.pts.length - 1] : undefined;
+      let head: Pt | undefined = prev;
+      if (run && prev && run.layer !== p.layer && dist(prev, p) < 3) {
+        head = joinAt(prev, p);
+        if (dist(head, prev) > 1e-4) run.pts.push(head);
+      }
       if (run && run.pts.length > 1) traces.push({ layer: run.layer, signalLayer: layerOf(run.pts[0]), pts: straighten(run.pts, cell * 0.6), ...(run.detour ? { detour: true } : {}) });
-      run = { layer: p.layer, detour: p.detour, pts: [] };
+      run = { layer: p.layer, detour: p.detour, pts: head && cur && (cur.layer === p.layer || dist(head, p) < 3) ? [head] : [] };
     }
     const last = run.pts[run.pts.length - 1];
     if (!last || dist(last, p) > 1e-4) run.pts.push(p);
   }
+  }
   if (run && run.pts.length > 1) traces.push({ layer: run.layer, signalLayer: layerOf(run.pts[0]), pts: straighten(run.pts, cell * 0.6), ...(run.detour ? { detour: true } : {}) });
   return { traces, marks: drawn.marks, vias: drawn.vias, length, notes, ...(closurePick.at ? { closureAt: closurePick.at } : {}) };
+}
+
+/**
+ * Drops a step through a via onto another layer and straight back (a cell or two on the other
+ * layer, then the same layer again): it carries no current anywhere, but drew as a piece of line
+ * and a pair of layer changes at one via.
+ */
+export function dropBounces<T extends Pt & { layer: number }>(route: T[]): T[] {
+  let out = route;
+  for (let changed = true; changed; ) {
+    changed = false;
+    const runs: [number, number][] = [];
+    for (let i = 0; i < out.length; ) {
+      let j = i;
+      while (j < out.length && out[j].layer === out[i].layer) j++;
+      runs.push([i, j]);
+      i = j;
+    }
+    // A bounce is one or more short runs huddled at one spot (a via the search stepped through
+    // and back, possibly via several layers) between two runs on the same layer.
+    outer: for (let r = 1; r < runs.length - 1; r++) {
+      const a = runs[r][0];
+      const before = out[runs[r - 1][1] - 1];
+      for (let s = r; s < runs.length - 1; s++) {
+        const [sa, sb] = runs[s];
+        let span = 0;
+        for (let k = sa; k < sb; k++) span = Math.max(span, dist(out[a], out[k]));
+        if (sb - sa > 3 || span > 1) break;
+        const after = out[runs[s + 1][0]];
+        if (before.layer === after.layer && dist(before, after) <= 1.5) {
+          out = [...out.slice(0, a), ...out.slice(sb)];
+          changed = true;
+          break outer;
+        }
+      }
+    }
+  }
+  return out;
 }
 
 function cellOf(g: Grid, c: number): Pt {
@@ -1217,14 +1519,32 @@ function post(
         if (last && last.on === on) last.s1 = s;
         else spans.push({ on, s0: s, s1: s });
       }
-      const placed = raw.slice(i, j).map((p) => ({ p, s: pl.project(p) })).sort((a, b) => a.s - b.s);
+      // In path order: sorting by the foot scrambled a detour that goes out and comes back (its
+      // far end became the last point, and the walk back was lost: a broken line).
+      const placed = raw.slice(i, j).map((p) => ({ p, s: pl.project(p) }));
+      let offFrom = 0;
       for (const span of spans) {
         if (span.on) {
           const layer = raw[i].layer;
           const m = Math.max(1, Math.ceil((span.s1 - span.s0) / (cell * 2)));
           for (let t = 0; t <= m; t++) emit(pl.at(span.s0 + ((span.s1 - span.s0) * t) / m), layer);
         } else {
-          const pts = placed.filter((r) => r.s >= span.s0 - step && r.s <= span.s1 + step).map((r) => r.p);
+          const ks = placed.flatMap((r, k) => (r.s >= span.s0 - step && r.s <= span.s1 + step ? [k] : []));
+          let pts: Raw[] = [];
+          if (ks.length) {
+            // From where the walk leaves the centreline to where it is back on it: the walk back can
+            // run beside a stretch whose centreline is on copper, and cutting it there left the far
+            // end of the detour hanging (a broken line).
+            const nearest = (to: Pt, k0: number, k1: number) => {
+              let best = k0;
+              for (let k = k0; k <= k1; k++) if (dist(placed[k].p, to) < dist(placed[best].p, to)) best = k;
+              return best;
+            };
+            const a = nearest(pl.at(span.s0), offFrom, Math.min(...ks));
+            const b = nearest(pl.at(span.s1), Math.max(...ks), placed.length - 1);
+            pts = placed.slice(a, b + 1).map((r) => r.p);
+            offFrom = b;
+          }
           if (pts.length) markOff(pts, pl.at((span.s0 + span.s1) / 2));
         }
       }
@@ -1243,7 +1563,10 @@ function post(
       }
       let span = 0;
       for (let t = 1; t < on.length; t++) span = Math.max(span, dist(on[0], on[t]));
-      if (span > cell) for (const p of on) emit(p, raw[i].layer);
+      // A run that starts or ends at a layer change is the lead from the ground via to the trace.
+      // Snapping it onto the trace moved the drawn layer change away from the via.
+      const lead = (i > 0 && raw[i - 1].layer !== raw[i].layer) || (j < raw.length && raw[j].layer !== raw[j - 1].layer);
+      if (span > cell && !lead) for (const p of on) emit(p, raw[i].layer);
       else for (const p of pts) tagged.push({ ...p, detour: false });
     }
     i = j;

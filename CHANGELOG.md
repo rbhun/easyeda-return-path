@@ -2,6 +2,59 @@
 
 Every change raises the patch number (`0.1.x`) and adds an entry here, newest first. The major and minor numbers change only when the owner declares a milestone; that entry's heading then ends with `- Milestone: <name>`. One version covers the whole repository: `packages/extension/extension.json` and every workspace `package.json` carry it, and the `.eext` file name includes it. `npm run check:version` checks this, and CI checks on pull requests that only the patch number went up (unless a milestone is declared).
 
+## [0.1.122] - 2026-11-30
+
+Tests for each bug class found on the 4-layer board, so they run in CI without the board file.
+
+- **0.1.121's duplicate-hop fix was too broad.** It let one return via serve only one signal via, so a ground via shared by two real layer changes lost the second hop. The duplicate came from a via dropped on a through-hole pad being counted as two layer changes. Now a through-hole pad with a via on it counts once, and a shared return via is charged for each real layer change.
+- **New `packages/core/test/regressions.test.ts`**, one small synthetic 4-layer board (the real stackup) per bug:
+  - a far-plane run after a signal via whose ground via is 25 mm away is charged;
+  - the same copper gets the same score when shifted by a non-grid amount;
+  - a bounce through two other layers at one via is dropped;
+  - each branch of a forked trace has a return;
+  - a via on a through-hole pad is one layer change;
+  - a crystal with no ground pin still needs a ground via, while a connector with none closes off the board.
+
+  Each test except the branch test was checked to fail with its fix undone. The branch-start join is still covered only by the real-board test.
+- **Ceilings on the real-board test.** RAD_PCM_OUT, RAD_SYNC and TIMER must stay at or under 60, and RAD_SDA at or under 50. RAD_PCM_OUT and RAD_SYNC must be within 15 points of each other. With the old hop rule, RAD_SYNC scores 91 and the test fails.
+- **Demo and 2-layer tests check physics, not finding lists.** Findings read off the copper (gaps, via returns, loop closures) are still compared exactly. The drawn return is checked instead of its findings: it must be unbroken, change layer only at a ground via, and (2-layer DATA) run in the Bottom pour beside the Bottom trace. The look-ahead that put DATA's return on Top fails this check.
+
+## [0.1.121] - 2026-11-30
+
+Found in the first live run of 0.1.120's scoring output, on the 4-layer board.
+
+- **A return via is charged once.** When two of the trace's own layer changes (a via and a through-hole pad) had the same return via as their nearest, the "Return via … from the signal via" deduction was listed and counted twice (RAD_SCL, RAD_SDA). The return via now counts as the hop of the nearer one only.
+
+## [0.1.120] - 2026-11-30
+
+From Balazs: live results over the bridge need the scoring, not just the score.
+
+- **Live HF results carry their scoring.** `mcp.rcp.startAnalysis` / `getAnalysis` (and the public bus reply) now include `hf.scoring`: the driver, edge, drive and trace length the net was scored for, each deduction with its points, text, fix and location, and every graded item (closures, hops, excursions). These are the same lines the text report prints, so a live run can be compared with the offline audit deduction by deduction.
+
+## [0.1.119] - 2026-11-30
+
+Swept every net of the 4-layer board and the example boards for bug classes, not single nets. 0.1.118 was not released; its board numbers below are superseded.
+
+- **Forked traces get a return on every branch.** The return followed one path from the driver, so a trace with a fork, or one ending at a passive part, had no return on most of its length (RAD_BCLK, RAD_FS, OUT1, TXN, TXP, XTAL, LNK…). Each leaf of the trace is now a branch, solved from where it leaves the return already drawn, and drawn starting on that line.
+- **Through-hole ground pins close the loop.** A driver whose ground pin is a through-hole pad had no closure ($2N383, $2N385: 67 → 100).
+- **No ground pin means off-board, not missing.** A connector or module with no ground pin on the board (XLR1, U15) closes its loop through the cable or the module: the closure is now unknown instead of flagged. Crystals and passives still need a ground via.
+- **A layer change is a hop only at its own signal via.** Every return layer change used to be excused as some via's hop, which hid 5 mm dives to far vias (RAD_IRQ). Each signal via now takes only its nearest transition. The far-plane walk to that hop's ground via is excused for 3 mm at most: a ground via 12 mm on no longer made 12 mm on a plane 1 mm farther free. That is why RAD_SYNC and RAD_PCM_OUT, which have the same copper, now score the same (about 37). The Bottom pour under their Inner2 stretch is half cut away.
+- **A bounce through several layers at one via is dropped,** not only a bounce through one.
+- **On the board file:** mean over 79 HF nets 86.2. Lower scores, all checked on the copper: RAD_PCM_OUT 37, RAD_SYNC 39, TIMER 39 (planes cut under Inner2/Bottom stretches by other signal traces), RAD_SDA 21 (a Bottom bus where the Bottom pour is broken and Inner2 is cut). Still a known solver weakness: where the nearest plane is cut along a leg, the leg can dive to a far via instead of staying on the next plane (RAD_IRQ, RAD_SCL). A one-leg look-ahead fixed some of these but lost the coplanar return on 2-layer boards, so it is not in this release.
+- **Tests.** The real-board test accepts a branch starting on the return already drawn. The floors for SWO, RAD_PCM_OUT and TIMER and the mean (≥ 80) now match what the copper earns, with the reason beside each.
+
+## [0.1.118] - 2026-11-30
+
+From Balazs, on the 4-layer board (Inner1 solid GND, pours on the other layers): SWDIO deviated and broke, SWO broke, MCLK lost 60 points for C53 though it sits by the chip, DIN and RAD_PCM_OUT scored 100 with a broken line. Checked net by net offline on the board file, and over all 79 HF nets.
+
+- **The return stays on the plane nearest the trace.** The search charged every plane the same, so it hopped through any via on the trace (SWDIO's Inner2 stretch returned on Top). Each layer now costs the extra separation over the nearest plane, per millimetre. A leg ends on the nearest plane under that stretch, and the plane already in use only where the nearer one is a scrap there. The projection shortcut only writes onto the plane the return is already on, so it no longer changes layer without a via.
+- **Signal vias are stops.** The via antipad left no copper within 0.3 mm, so the waypoint was skipped and the next leg cut across the corner to whichever stretch was nearest.
+- **Unbroken lines.** Pieces now meet: a new piece starts where the last one ended, and at a layer change both end at the centre of the ground via between them. Detour points stay in path order: sorting them along the trace lost the way back. A step through a via and straight back is dropped. The closure lead on top is drawn to the via the return really starts from, and a farther closure via starts behind by its longer lead.
+- **Decap distance through the rail.** A decap counts from the nearest pin of the same supply rail, so MCLK's C53 is no longer 'too far' (40 → 100). The closure grade is ok within 3 mm and flagged only past 6 mm.
+- **Scoring follows the loop.** Separation is measured in 3D (the return under the trace on a farther plane is a deviation, a cell of raster offset is not). The driver's closure lead ends where the return is laterally under the trace. A via hop's walk to its ground via is graded with the hop, and a farther-plane run beyond the hop's reach is a deviation of its own. Up to three merged antipads under the trace are minor. A tail into the receiver pin is the receiver lead, not a solver error.
+- **On the board file:** mean over 79 HF nets 86.8 → 90.7. SWDIO and SWO 83 (each loses only for return vias 3–7 mm from the signal via), MCLK 100, RAD_PCM_OUT 100, DIN 83 (U12's closure via is 6.7 mm from the pin). Still flagged: RAD_SCL 38 runs over Inner2 signal traces, including a +5VF crossing, and its drawn route through a via near U21 is a known solver weakness.
+- **Tests.** `packages/cli/test/real-board.test.ts` runs every HF net of a real board (`RP_BOARD`, default `sample/PCB1.epro`; skipped when absent). Each return must be unbroken, change layer only at a ground via, and leave no stretch unexplained. The mean must stay ≥ 90, and floors hold for the nets above. `npx tsx packages/cli/src/audit.ts <board> --all` prints the same scores with a per-layer picture per net. The demo and 2-layer expectations now name the layer changes the return really makes. The mock fills pours case-insensitively, as EasyEDA does.
+
 ## [0.1.117] - 2026-11-30
 
 From Balazs, on 0.1.113: overlay colours still did not work with 0/1 RGB.
