@@ -2,6 +2,13 @@
 
 Every change raises the patch number (`0.1.x`) and adds an entry here, newest first. The major and minor numbers change only when the owner declares a milestone; that entry's heading then ends with `- Milestone: <name>`. One version covers the whole repository: `packages/extension/extension.json` and every workspace `package.json` carry it, and the `.eext` file name includes it. `npm run check:version` checks this, and CI checks on pull requests that only the patch number went up (unless a milestone is declared).
 
+## [0.1.115] - 2026-11-30
+
+From Balazs on SWO (0.1.112): on a board with unbroken plane copper the return dipped to a GND via near R42 and stayed offset, scoring 47. The forward trace is on Top then Bottom; the return should stay under it on the nearer plane and only jog around a single via antipad.
+
+- **A short via antipad no longer fails cover for the whole track.** One antipad under a long centreline used to send one A* search down the full segment. A nearby ground via then pulled the return onto another plane (Inner1 → Top → Inner2 on SWO). Covered stretches now snap to the projection; only the gap is searched. Gaps up to 1.5 mm count as antipads.
+- **Stay on the open plane while the signal stays on the same layer.** After a Top→Bottom hop the nearer plane is chosen again (Bottom → Inner2 over Inner1). Mid-trace thrashing between inners is avoided. On the 28 Nov dongle, SWO no longer changes layer at the R42 ground via; JTAG-end scores stay in the same band and the U12 end rises.
+
 ## [0.1.114] - 2026-11-30
 
 From Balazs, on 0.1.112, Run folder `/Users/rbhun/Downloads`. A new log still failed: `Run files were not written to /Users/rbhun/Downloads: saveFileToFileSystem returned false for return-path_20261130-005652_6553625b.log`.
