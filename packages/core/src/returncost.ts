@@ -1169,14 +1169,12 @@ function post(
     let j = i;
     while (j < raw.length && left(raw[j].d) && raw[j].layer === raw[i].layer) j++;
     const back = i > 0 && j < raw.length && raw[i - 1].layer === raw[i].layer && raw[j].layer === raw[i].layer;
-    let area = 0;
-    const from = Math.max(0, i - 1);
-    for (let k = from; k < Math.min(j, raw.length - 1); k++) area += dist(raw[k], raw[k + 1]) * 0.5 * (raw[k].d + raw[k + 1].d);
     const arc = back ? signalArc(lines, raw[i - 1], raw[j]) : null;
+    const sheet = sheets.get(raw[i].layer) ?? [];
     // The projection is the trace centreline. Where that centreline lies on copper the return is
     // the centreline, even when a void reaches into the trace width. A detour is recorded only
     // when the centreline itself leaves the copper.
-    const blocked = arc !== null && !pathOnCopper(sheets.get(raw[i].layer), arc);
+    const blocked = arc !== null && !pathOnCopper(sheet, arc);
     if (back && arc && !blocked) {
       for (const p of arc) {
         const last = tagged[tagged.length - 1];
@@ -1185,17 +1183,76 @@ function post(
       i = j;
       continue;
     }
-    if (back && arc && blocked) {
-      let peak = raw[i];
-      for (const p of raw.slice(i, j)) if (p.d > peak.d) peak = p;
+    // One gap used to mark the whole arc as off this sheet, so the search path stayed beside
+    // the plane for the rest of the track. A sample goes back to the centreline only when that
+    // centreline lies on this same sheet. Another layer's plane is not a reason to drop a
+    // coplanar walk, such as the path into a ground pin. A sample that leaves this sheet stays
+    // a detour.
+    const coverOf = (foot: Pt): { layer: number; at: Pt } | null =>
+      pointInPaths(foot, sheet) ? { layer: raw[i].layer, at: foot } : null;
+    const emit = (p: Pt, layer: number) => {
+      const last = tagged[tagged.length - 1];
+      if (!last || last.layer !== layer || dist(last, p) > cell * 0.4) tagged.push({ x: p.x, y: p.y, layer, detour: false });
+    };
+    const markOff = (pts: Raw[], at: Pt) => {
+      let area = 0;
+      for (let t = 0; t < pts.length - 1; t++) area += dist(pts[t], pts[t + 1]) * 0.5 * (pts[t].d + pts[t + 1].d);
+      let peak = pts[0];
+      for (const p of pts) if (p.d > peak.d) peak = p;
+      const detour = area >= h2;
       if (area >= 9 * h2) marks.push({ at: peak, kind: 'flagged', area });
       else if (area >= h2) detours.push({ at: peak, area });
-      else marks.push({ at: arc[Math.floor(arc.length / 2)], kind: 'minor', area });
-      for (let k = i; k < j; k++) tagged.push({ ...raw[k], detour: area >= h2 });
-      i = j;
-      continue;
+      else if (area > 0) marks.push({ at: at, kind: 'minor', area });
+      for (const p of pts) tagged.push({ ...p, detour });
+    };
+    if (arc && arc.length > 1) {
+      const pl = new Polyline(arc);
+      const step = Math.max(0.05, cell);
+      const n = Math.max(1, Math.ceil(pl.length / step));
+      const spans: { on: boolean; s0: number; s1: number }[] = [];
+      for (let k = 0; k <= n; k++) {
+        const s = (pl.length * k) / n;
+        const on = coverOf(pl.at(s)) !== null;
+        const last = spans[spans.length - 1];
+        if (last && last.on === on) last.s1 = s;
+        else spans.push({ on, s0: s, s1: s });
+      }
+      const placed = raw.slice(i, j).map((p) => ({ p, s: pl.project(p) })).sort((a, b) => a.s - b.s);
+      for (const span of spans) {
+        if (span.on) {
+          const layer = raw[i].layer;
+          const m = Math.max(1, Math.ceil((span.s1 - span.s0) / (cell * 2)));
+          for (let t = 0; t <= m; t++) emit(pl.at(span.s0 + ((span.s1 - span.s0) * t) / m), layer);
+        } else {
+          const pts = placed.filter((r) => r.s >= span.s0 - step && r.s <= span.s1 + step).map((r) => r.p);
+          if (pts.length) markOff(pts, pl.at((span.s0 + span.s1) / 2));
+          else if (span.s1 > span.s0) marks.push({ at: pl.at((span.s0 + span.s1) / 2), kind: 'minor', area: 0 });
+        }
+      }
+    } else {
+      // No centreline arc: the run does not rejoin the trace. Snap it back only when the
+      // feet travel along the trace. A run that projects to one point is the path arriving
+      // at the trace, and collapsing it would erase that path.
+      const pts = raw.slice(i, j);
+      const on: Pt[] = [];
+      const off: Raw[] = [];
+      for (const p of pts) {
+        const hit = project(lines, p);
+        const foot = hit ? hit.line.line.at(hit.s) : null;
+        const cover = foot ? coverOf(foot) : null;
+        if (cover) on.push(cover.at);
+        else off.push(p);
+      }
+      let span = 0;
+      for (let t = 1; t < on.length; t++) span = Math.max(span, dist(on[0], on[t]));
+      if (span > cell) {
+        for (const p of on) emit(p, raw[i].layer);
+      }
+      else {
+        for (const p of pts) if (!off.includes(p)) tagged.push({ ...p, detour: false });
+      }
+      if (off.length) markOff(off, off[Math.floor(off.length / 2)]);
     }
-    for (let k = i; k < j; k++) tagged.push({ ...raw[k], detour: false });
     i = j;
   }
   for (let k = 1; k < raw.length; k++)

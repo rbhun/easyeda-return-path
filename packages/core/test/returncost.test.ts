@@ -419,3 +419,49 @@ test('a Bottom chain returns on Inner2, not the first GND plane in the stack', (
     'no Inner1 return along the open Bottom centreline',
   );
 });
+
+test('a short gap does not pull the return off the plane for the rest of the trace', () => {
+  // Bottom trace over a full Inner2 plane, with one 1 mm hole. The rest of the centreline
+  // is on that plane, so the return stays under the trace. The hole is the only detour.
+  const IN1 = 15;
+  const IN2 = 16;
+  const sheet = [rect(20, 10, 50, 24)];
+  const hole = rect(18, 10, 1, 1.2);
+  const tracks: Track[] = [{ id: 't', net: 'SIG', layer: BOT, a: { x: 4, y: 10 }, b: { x: 36, y: 10 }, width: 0.2 }];
+  const pads = ends.map((p) => (p.id === 's1' ? { ...p, at: { x: 4, y: 10 }, layer: BOT } : p.id === 's2' ? { ...p, at: { x: 36, y: 10 }, layer: BOT } : p));
+  const b: Board = {
+    outline: [rect(20, 10, 52, 28)],
+    stackup: {
+      copper: [
+        { id: TOP, name: 'Top Layer', index: 0, z: 0, thicknessMm: 0.035 },
+        { id: IN1, name: 'Inner1', index: 1, z: 0.21, thicknessMm: 0.017 },
+        { id: IN2, name: 'Inner2', index: 2, z: 1.275, thicknessMm: 0.017 },
+        { id: BOT, name: 'Bottom Layer', index: 3, z: 1.485, thicknessMm: 0.035 },
+      ],
+      dielectrics: [
+        { name: 'pp1', thicknessMm: 0.21 },
+        { name: 'core', thicknessMm: 1.065 },
+        { name: 'pp2', thicknessMm: 0.21 },
+      ],
+    },
+    nets: ['SIG', 'GND'],
+    tracks,
+    vias: [{ id: 'g0', net: 'GND', at: { x: 3, y: 8 }, drill: 0.3, diameter: 0.6, stitching: true }],
+    pads,
+    components: [
+      { id: 'u1', designator: 'U1', at: { x: 4, y: 10 }, rotation: 0, layer: BOT, padIds: ['s1', 'g1'] },
+      { id: 'u2', designator: 'U2', at: { x: 36, y: 10 }, rotation: 0, layer: BOT, padIds: ['s2'] },
+    ],
+    pours: [
+      { id: 'p1', net: 'GND', layer: IN1, name: 'Inner1 GND', priority: 1, outline: sheet, poured: sheet },
+      { id: 'p2', net: 'GND', layer: IN2, name: 'Inner2 GND', priority: 1, outline: sheet, poured: difference(sheet, [hole]) },
+    ],
+    keepouts: [],
+    warnings: [],
+  };
+  const an = analyzeNet(b, 'SIG', { drivers: ['U1'] });
+  const off = an.returnPath.traces.flatMap((t) => t.pts).filter((p) => p.x > 6 && p.x < 16 && Math.abs(p.y - 10) > 0.5);
+  assert.equal(off.length, 0, `return leaves the plane before the hole: ${off.map((p) => `(${p.x.toFixed(1)},${p.y.toFixed(1)})`).join(' ')}`);
+  const check = checkReturn(b, an, { edge: 'normal', drive: 'push-pull', driver: 'U1' });
+  assert.ok(check.score >= 90, `score ${check.score}`);
+});

@@ -2,6 +2,14 @@
 
 Every change raises the patch number (`0.1.x`) and adds an entry here, newest first. The major and minor numbers change only when the owner declares a milestone; that entry's heading then ends with `- Milestone: <name>`. One version covers the whole repository: `packages/extension/extension.json` and every workspace `package.json` carry it, and the `.eext` file name includes it. `npm run check:version` checks this, and CI checks on pull requests that only the patch number went up (unless a milestone is declared).
 
+## [0.1.115] - 2026-11-30
+
+From Balazs, on the 4-layer board. A full return plane should leave the scores high, apart from a long via detour.
+
+- **One gap was scored as the whole track.** Where the centreline leaves the return plane for a short gap, the search treated the rest of that run as off the plane too, and walked beside the trace. On the 28 Nov save that was SWO 41 (20 mm² around BOOT), SWCLK 32 (27 mm²), SWDIO 31 (30 mm²) and RAD_TX 62 (6 mm² around RESET). The centreline of those stretches is on the plane. Each sample now goes back to the centreline when that centreline is on the same sheet, and only the sample that really leaves the copper stays a detour. A path that is arriving at the trace, rather than travelling along it, is kept.
+- **What those nets score now.** SWO, SWCLK and SWDIO are 91. The plane walk is gone. Each still loses 9 points because the return via is 13–18 mm from the signal via. RAD_TX is 95, for a via 1.5 mm away. SCK, BCLK, OSC_IN, TXP and RAD_RX stay at 100.
+- **Two scores that stay where they are, and are not the plane.** OSC_OUT stays 77: U12’s supply decap is 4.2 mm from the pin, and the edge is fast. MCLK on this save stays 40: U2’s decap is 5.3 mm from the pin, and that edge is fast too. The live panel’s SCK 36, WCLK 63 and RAD_RTS 60 are not this save (here they are 100, 99 and 91).
+
 ## [0.1.113] - 2026-11-30
 
 From Balazs on 0.1.109: every Return Path line is still white, though the panel colours are set and thickness still changes.
