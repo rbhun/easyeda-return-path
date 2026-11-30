@@ -312,7 +312,7 @@ Draws temporary indicator markers on the focused PCB canvas for human review. Do
 **Request:**
 
 - `findings` (`array`, required, max 2000 items): each item accepts either `{ x, y, w?, h?, r?, severity? }` or a `Finding` object from `checkNet` (`{ at: { x, y }, severity? }`), all coordinates and sizes in **mm**. When `w`/`h` are provided, a rectangle is drawn; otherwise a circle (default radius `0.8 mm`).
-- `color` (`string | { r, g, b, alpha? }`, optional): named color (`red`, `yellow`, `green`, `cyan`, `blue`, `magenta`, `white`), `#RRGGBB`, or RGBA object. When omitted, errors render red, warnings yellow, and info cyan (using pure 0/255 channels with alpha 255 for EasyEDA Pro 3.2 and 4.x compatibility).
+- `color` (`string | { r, g, b, alpha? }`, optional): named color (`red`, `yellow`, `green`, `cyan`, `blue`, `magenta`, `white`), `#RRGGBB`, or RGBA object. When omitted, errors render red, warnings yellow, and info cyan. Channels are 0–1 (a value above 1 is taken as a 0–255 byte and divided); a channel above 1 left as-is draws the marker white.
 - `lineWidth` (`number`, optional, default `3`): marker stroke width.
 - `zoom` (`boolean`, optional, default `false`): pan/zoom the canvas to the markers.
 - `clearExisting` (`boolean`, optional, default `true`): clears prior indicator markers first so retries are idempotent.

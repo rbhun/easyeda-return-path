@@ -47,8 +47,19 @@ export function leftoverOverlay(): string | undefined {
 	return typeof v === 'string' && v ? v : undefined;
 }
 
+async function paintTabId(): Promise<string | undefined> {
+	try {
+		const doc = await eda.dmt_SelectControl.getCurrentDocumentInfo();
+		return typeof doc?.tabId === 'string' ? doc.tabId : undefined;
+	}
+	catch {
+		return undefined;
+	}
+}
+
 async function paint(groups: MarkerGroup[]): Promise<number> {
-	await eda.dmt_EditorControl.removeIndicatorMarkers();
+	const tabId = await paintTabId();
+	await eda.dmt_EditorControl.removeIndicatorMarkers(tabId);
 	let n = 0;
 	for (const grp of groups) {
 		for (let k = 0; k < grp.markers.length; k += MAX_PER_CALL) {
@@ -56,7 +67,9 @@ async function paint(groups: MarkerGroup[]): Promise<number> {
 			const { colour, width, visible } = roleColour(grp.role, grp.inner);
 			if (!visible)
 				break;
-			if (await eda.dmt_EditorControl.generateIndicatorMarkers(markers, colour, width, false))
+			// A fresh plain object: the API example uses { r, g, b, alpha } on a 0–1 scale.
+			const rgba = { r: colour.r, g: colour.g, b: colour.b, alpha: colour.alpha };
+			if (await eda.dmt_EditorControl.generateIndicatorMarkers(markers, rgba, width, false, tabId))
 				n += markers.length;
 		}
 	}
@@ -93,7 +106,7 @@ export function forgetOverlay(): void {
 /** Removes every marker on the canvas, including ones an earlier instance or version drew. */
 export async function clearOverlay(): Promise<void> {
 	shown = undefined;
-	await eda.dmt_EditorControl.removeIndicatorMarkers();
+	await eda.dmt_EditorControl.removeIndicatorMarkers(await paintTabId());
 	await markOnCanvas(false);
 }
 
@@ -115,7 +128,7 @@ export async function toggleOverlay(): Promise<boolean | undefined> {
 	if (!shown)
 		return undefined;
 	if (shown.visible) {
-		await eda.dmt_EditorControl.removeIndicatorMarkers();
+		await eda.dmt_EditorControl.removeIndicatorMarkers(await paintTabId());
 		await markOnCanvas(false);
 	}
 	else
@@ -241,11 +254,18 @@ function checkMarkers(check: NetCheck, segs: (path: Path, closed: boolean) => Ma
 export async function zoomTo(at: Pt): Promise<void> {
 	const { dot } = await markerKit();
 	const { colour, width } = roleColour('checkMark');
-	await eda.dmt_EditorControl.generateIndicatorMarkers([dot(at, 0.5)], colour, width, true);
+	const tabId = await paintTabId();
+	await eda.dmt_EditorControl.generateIndicatorMarkers(
+		[dot(at, 0.5)],
+		{ r: colour.r, g: colour.g, b: colour.b, alpha: colour.alpha },
+		width,
+		true,
+		tabId,
+	);
 	if (shown?.visible)
 		await paint(shown.groups);
 	else
-		await eda.dmt_EditorControl.removeIndicatorMarkers();
+		await eda.dmt_EditorControl.removeIndicatorMarkers(tabId);
 }
 
 /** Swaps the check markers of the net on the canvas. The return line itself is unchanged. */
