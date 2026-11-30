@@ -2,6 +2,22 @@
 
 Every change raises the patch number (`0.1.x`) and adds an entry here, newest first. The major and minor numbers change only when the owner declares a milestone; that entry's heading then ends with `- Milestone: <name>`. One version covers the whole repository: `packages/extension/extension.json` and every workspace `package.json` carry it, and the `.eext` file name includes it. `npm run check:version` checks this, and CI checks on pull requests that only the patch number went up (unless a milestone is declared).
 
+## [0.1.123] - 2026-11-30
+
+Tests only; the extension's behaviour is unchanged from 0.1.122.
+
+- **New `packages/core/test/regressions-planes.test.ts`**: seven synthetic 4-layer boards for the bug classes from the real board that had no synthetic test yet. Each asserts on where the return runs (layers, layer changes, ground vias, lateral distance) and on which way the score moves:
+  - a nearer plane cut across the trace by another net: the return goes round the end of the cut and is charged; the mirrored cut scores the same;
+  - a nearer plane cut along the trace by other nets: the return runs at the edge of the cut, and a wider cut costs more;
+  - an Inner2 cut crossed on Inner1 through the nearest pair of ground vias;
+  - a Bottom bus: a whole Bottom strip between the traces bridges an Inner2 cut, a broken one does not;
+  - a slot in Inner1 stitched by ground vias: the return crosses on Inner2 and comes straight back;
+  - a fork at a signal via beside a ground via: one hop, and every branch has its return;
+  - a driver whose only ground pin is a through-hole pad closes its loop at that pad.
+
+  All seven pass on 0.1.122; none found a solver or checker bug.
+- `fourLayer()` and its part helpers moved from `regressions.test.ts` to `packages/core/test/four-layer.ts`, shared by both test files.
+
 ## [0.1.122] - 2026-11-30
 
 Tests for each bug class found on the 4-layer board, so they run in CI without the board file.
