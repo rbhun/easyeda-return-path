@@ -1226,32 +1226,25 @@ function post(
         } else {
           const pts = placed.filter((r) => r.s >= span.s0 - step && r.s <= span.s1 + step).map((r) => r.p);
           if (pts.length) markOff(pts, pl.at((span.s0 + span.s1) / 2));
-          else if (span.s1 > span.s0) marks.push({ at: pl.at((span.s0 + span.s1) / 2), kind: 'minor', area: 0 });
         }
       }
     } else {
       // No centreline arc: the run does not rejoin the trace. Snap it back only when the
       // feet travel along the trace. A run that projects to one point is the path arriving
-      // at the trace, and collapsing it would erase that path.
+      // at the trace, and collapsing it would erase that path. A tail that leaves the sheet
+      // is not drawn on: it does not rejoin, so it is not a second detour.
       const pts = raw.slice(i, j);
       const on: Pt[] = [];
-      const off: Raw[] = [];
       for (const p of pts) {
         const hit = project(lines, p);
         const foot = hit ? hit.line.line.at(hit.s) : null;
         const cover = foot ? coverOf(foot) : null;
         if (cover) on.push(cover.at);
-        else off.push(p);
       }
       let span = 0;
       for (let t = 1; t < on.length; t++) span = Math.max(span, dist(on[0], on[t]));
-      if (span > cell) {
-        for (const p of on) emit(p, raw[i].layer);
-      }
-      else {
-        for (const p of pts) if (!off.includes(p)) tagged.push({ ...p, detour: false });
-      }
-      if (off.length) markOff(off, off[Math.floor(off.length / 2)]);
+      if (span > cell) for (const p of on) emit(p, raw[i].layer);
+      else for (const p of pts) tagged.push({ ...p, detour: false });
     }
     i = j;
   }
