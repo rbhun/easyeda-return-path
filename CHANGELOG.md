@@ -4,10 +4,7 @@ Every change raises the patch number (`0.1.x`) and adds an entry here, newest fi
 
 ## [0.1.116] - 2026-11-30
 
-From Balazs on SWO (0.1.112): on a board with unbroken plane copper the return dipped to a GND via near R42 and stayed offset, scoring 47. The forward trace is on Top then Bottom; the return should stay under it on the nearer plane and only jog around a single via antipad.
-
-- **A short via antipad no longer fails cover for the whole track.** One antipad under a long centreline used to send one A* search down the full segment. A nearby ground via then pulled the return onto another plane (Inner1 → Top → Inner2 on SWO). Covered stretches now snap to the projection; only the gap is searched. Gaps up to 1.5 mm count as antipads.
-- **Stay on the open plane while the signal stays on the same layer.** After a Top→Bottom hop the nearer plane is chosen again (Bottom → Inner2 over Inner1). Mid-trace thrashing between inners is avoided. On the 28 Nov dongle, SWO no longer changes layer at the R42 ground via; JTAG-end scores stay in the same band and the U12 end rises.
+Version number only. An earlier draft of this line tried to stop a GND via pulling the return off an unbroken plane; that change broke the demo-board return path (extra via hop, longer detour, new solver-error flag) and was withdrawn. 0.1.115 is claimed by #92. No solver or scoring behaviour change from 0.1.114.
 
 ## [0.1.114] - 2026-11-30
 
