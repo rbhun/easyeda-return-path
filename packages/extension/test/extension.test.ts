@@ -58,7 +58,7 @@ test('menu action reads the board through the API and draws temporary markers', 
 	const expectedColors = [COLORS.gap, COLORS.hop, COLORS.signal, COLORS.signalOther, RETURN_COLORS.inner].map(c => JSON.stringify(c));
 	assert.deepEqual(colors, new Set(expectedColors), 'gap, hop, the signal and its return in one colour per copper layer each, all opaque; band edges are hidden by default');
 	assert.ok(mock.markers.every(m => (m.color as { alpha: number }).alpha === 1), 'alpha 1 on the 0–1 scale');
-	assert.ok(mock.markers.every(m => ['r', 'g', 'b'].every(k => [0, 1].includes((m.color as Record<string, number>)[k]))), 'RGB channels only 0 or 1: a value above 1 draws the marker white');
+	assert.ok(mock.markers.every(m => ['r', 'g', 'b'].every(k => [0, 255].includes((m.color as Record<string, number>)[k]))), 'documented RGB 0–255 channels (0 or 255)');
 	const of = (c: object) => mock.markers.filter(m => JSON.stringify(m.color) === JSON.stringify(c));
 	assert.ok(of(RETURN_COLORS.inner).length && of(RETURN_COLORS.inner).every(m => m.width === 5), 'return path thick');
 	const signal = of(COLORS.signal);

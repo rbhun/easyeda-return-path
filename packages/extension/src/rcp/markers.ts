@@ -19,17 +19,16 @@ const DEFAULT_CIRCLE_RADIUS_MM = 0.8;
 const DEFAULT_LINE_WIDTH = 3;
 
 /**
- * Marker colour is 0–1 per channel. A channel above 1 makes the whole marker white on the current
- * client, so RGB 255 was white even with alpha 1.
+ * Documented EasyEDA Pro indicator-marker colour format: RGB 0–255 with alpha 1.
  */
 const NAMED_COLORS: Record<string, RgbaColor> = {
-  red: { r: 1, g: 0, b: 0, alpha: 1 },
-  yellow: { r: 1, g: 1, b: 0, alpha: 1 },
-  green: { r: 0, g: 1, b: 0, alpha: 1 },
-  cyan: { r: 0, g: 1, b: 1, alpha: 1 },
-  blue: { r: 0, g: 0, b: 1, alpha: 1 },
-  magenta: { r: 1, g: 0, b: 1, alpha: 1 },
-  white: { r: 1, g: 1, b: 1, alpha: 1 },
+  red: { r: 255, g: 0, b: 0, alpha: 1 },
+  yellow: { r: 255, g: 255, b: 0, alpha: 1 },
+  green: { r: 0, g: 255, b: 0, alpha: 1 },
+  cyan: { r: 0, g: 255, b: 255, alpha: 1 },
+  blue: { r: 0, g: 0, b: 255, alpha: 1 },
+  magenta: { r: 255, g: 0, b: 255, alpha: 1 },
+  white: { r: 255, g: 255, b: 255, alpha: 1 },
 };
 
 const SEVERITY_COLORS: Record<FindingSeverity, RgbaColor> = {
@@ -38,11 +37,8 @@ const SEVERITY_COLORS: Record<FindingSeverity, RgbaColor> = {
   info: NAMED_COLORS.cyan,
 };
 
-/** 0–1. Values above 1 are treated as 0–255 bytes. */
-function unitChannel(n: number): number {
-  if (n > 1)
-    return Math.max(0, Math.min(1, n / 255));
-  return Math.max(0, Math.min(1, n));
+function clampByte(n: number): number {
+  return Math.max(0, Math.min(255, Math.round(n)));
 }
 
 export function parseMarkerColor(input: ShowFindingsRequest['color']): RgbaColor | undefined {
@@ -53,7 +49,7 @@ export function parseMarkerColor(input: ShowFindingsRequest['color']): RgbaColor
     const hex = /^#?([0-9a-f]{6})$/i.exec(key);
     if (hex) {
       const v = parseInt(hex[1], 16);
-      return { r: ((v >> 16) & 255) / 255, g: ((v >> 8) & 255) / 255, b: (v & 255) / 255, alpha: 1 };
+      return { r: (v >> 16) & 255, g: (v >> 8) & 255, b: v & 255, alpha: 1 };
     }
     throw new Error(`Unsupported marker color "${input}". Use a named color (${Object.keys(NAMED_COLORS).join(', ')}), #RRGGBB, or { r, g, b, alpha? }.`);
   }
@@ -65,7 +61,8 @@ export function parseMarkerColor(input: ShowFindingsRequest['color']): RgbaColor
     if (!Number.isFinite(r) || !Number.isFinite(g) || !Number.isFinite(b) || !Number.isFinite(a)) {
       throw new Error('Marker color object must have finite numeric r, g, b (and optional alpha).');
     }
-    return { r: unitChannel(r), g: unitChannel(g), b: unitChannel(b), alpha: unitChannel(a) };
+    const alpha = a > 1 ? clampByte(a) / 255 : Math.max(0, Math.min(1, a));
+    return { r: clampByte(r), g: clampByte(g), b: clampByte(b), alpha };
   }
   return undefined;
 }
