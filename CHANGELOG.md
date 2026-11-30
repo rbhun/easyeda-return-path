@@ -10,6 +10,13 @@ From Balazs, on the 4-layer board. A full return plane should leave the scores h
 - **What those nets score now.** SWO, SWCLK and SWDIO are 91. The plane walk is gone. Each still loses 9 points because the return via is 13–18 mm from the signal via. RAD_TX is 95, for a via 1.5 mm away. SCK, BCLK, OSC_IN, TXP and RAD_RX stay at 100.
 - **Two scores that stay where they are, and are not the plane.** OSC_OUT stays 77: U12’s supply decap is 4.2 mm from the pin, and the edge is fast. MCLK on this save stays 40: U2’s decap is 5.3 mm from the pin, and that edge is fast too. The live panel’s SCK 36, WCLK 63 and RAD_RTS 60 are not this save (here they are 100, 99 and 91).
 
+## [0.1.114] - 2026-11-30
+
+From Balazs, on 0.1.112, Run folder `/Users/rbhun/Downloads`. A new log still failed: `Run files were not written to /Users/rbhun/Downloads: saveFileToFileSystem returned false for return-path_20261130-005652_6553625b.log`.
+
+- **The desktop client refuses that folder, and the 0.1.110 disk write never started.** `saveFileToFileSystem` returns false for any path outside the project directories. A brand-new `.log` gets the same false as a file that is already there. 0.1.110 then looked for Node's filesystem only on the extension frame, and only when that frame had `process.versions.electron`. The extension frame has neither, so the fallback returned false and the message stayed the one above. Nothing was written.
+- **The editor window writes the chosen folder.** The same bytes go through `require` on this frame or on the editor window above it. `saveFile` is not called, so there is no replace dialog. The `.log`, the `.results.json`, and `returnpath-log.txt` land in the Run folder.
+
 ## [0.1.113] - 2026-11-30
 
 From Balazs on 0.1.109: every Return Path line is still white, though the panel colours are set and thickness still changes.

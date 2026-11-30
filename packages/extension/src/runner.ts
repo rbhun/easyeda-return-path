@@ -231,10 +231,11 @@ type SaveCall = (uri: string, data: Blob, name?: string, force?: boolean) => Pro
  * A file that is already there (the log, rewritten every run) is written again with overwrite.
  * Each of those is tried as a full path and as the folder plus the file name.
  * When overwrite still comes back false, the file is removed and written again as a new file.
- * A path outside the project directories returns false either way. The same bytes are then written
- * to that path by the desktop client's own filesystem. saveFile is not used here: it is the
- * download save, and a full path is taken as a file name (`/` becomes `_`), so every flush asked
- * to replace `_Users_rbhun_Downloads_returnpath-log.txt`.
+ * A path outside the project directories returns false either way, including for a file that is
+ * not there yet. Downloads is such a path. The same bytes are then written there by the desktop
+ * client's own filesystem, reached from this frame or from the editor window that owns it.
+ * saveFile is not used here: it is the download save, and a full path is taken as a file name
+ * (`/` becomes `_`), so every flush asked to replace `_Users_rbhun_Downloads_returnpath-log.txt`.
  */
 async function putFile(dir: string, name: string, blob: Blob): Promise<void> {
 	const fs = api().sys_FileSystem;
@@ -302,42 +303,116 @@ async function putFile(dir: string, name: string, blob: Blob): Promise<void> {
 	throw new Error(why);
 }
 
-type HostFs = { promises: { mkdir(path: string, opts: { recursive: boolean }): Promise<unknown>; writeFile(path: string, data: Uint8Array): Promise<unknown> } };
+type HostFs = { promises?: { mkdir(path: string, opts: { recursive: boolean }): Promise<unknown>; writeFile(path: string, data: Uint8Array): Promise<unknown> } };
 type HostPath = { join(dir: string, name: string): string; dirname(path: string): string };
+type HostRealm = {
+	require?: (name: string) => unknown;
+	process?: { versions?: { electron?: string }; getBuiltinModule?: (name: string) => unknown };
+	window?: HostRealm;
+	parent?: HostRealm;
+	top?: HostRealm;
+};
 
-/** Node's filesystem, only inside the desktop client. The tests run in Node and must not write the disk. */
-function hostModule(id: string): unknown {
-	const g = globalThis as {
-		process?: { versions?: { electron?: string }; getBuiltinModule?: (name: string) => unknown };
-		require?: (name: string) => unknown;
+/**
+ * This frame, then the editor window. The extension frame has no `process.versions.electron`,
+ * so a lookup that stops there never sees the filesystem the editor window can require.
+ */
+function hostRealms(): HostRealm[] {
+	const out: HostRealm[] = [];
+	const add = (realm: unknown) => {
+		if (realm && (typeof realm === 'object' || typeof realm === 'function') && !out.includes(realm as HostRealm))
+			out.push(realm as HostRealm);
 	};
-	if (!g.process?.versions?.electron)
-		return undefined;
-	try {
-		if (typeof g.require === 'function') {
-			const mod = g.require(id);
-			if (mod)
-				return mod;
+	add(globalThis);
+	const here = globalThis as HostRealm;
+	add(here.window);
+	try { add(here.window?.parent); } catch { /* a sandboxed frame has no parent */ }
+	try { add(here.window?.top); } catch { /* same */ }
+	try { add(typeof window !== 'undefined' ? window.parent : undefined); } catch { /* same */ }
+	try { add(typeof window !== 'undefined' ? window.top : undefined); } catch { /* same */ }
+	return out;
+}
+
+/** Node's own test runner. Its `getBuiltinModule('fs')` is real and must not be used as the desktop client. */
+function inNodeTest(): boolean {
+	const env = (globalThis as { process?: { env?: { NODE_TEST_CONTEXT?: string } } }).process?.env;
+	return env?.NODE_TEST_CONTEXT != null;
+}
+
+function moduleNames(id: string): string[] {
+	return id.startsWith('node:') ? [id, id.slice(5)] : [id, `node:${id}`];
+}
+
+/**
+ * Node's filesystem from the desktop client. An injected `require` (the tests) wins.
+ * The extension frame itself has neither `require` nor `process.versions.electron`; the editor
+ * window above it does. The test runner's real `fs` is not used.
+ */
+function hostModule(id: string): unknown {
+	const names = moduleNames(id);
+	for (const realm of hostRealms()) {
+		let req: HostRealm['require'];
+		try { req = realm.require; }
+		catch { continue; /* a cross-origin frame hides require */ }
+		if (typeof req !== 'function')
+			continue;
+		for (const name of names) {
+			try {
+				const mod = req(name);
+				if (mod)
+					return mod;
+			}
+			catch { /* this frame has no such module */ }
 		}
 	}
-	catch { /* the extension host has no require */ }
-	try {
-		const builtin = g.process.getBuiltinModule?.(id);
-		if (builtin)
-			return builtin;
+	if (inNodeTest())
+		return undefined;
+	for (const realm of hostRealms()) {
+		let load: ((name: string) => unknown) | undefined;
+		let electron = false;
+		try {
+			load = realm.process?.getBuiltinModule;
+			electron = !!realm.process?.versions?.electron;
+		}
+		catch { continue; }
+		if (typeof load !== 'function' || !electron)
+			continue;
+		for (const name of names) {
+			try {
+				const mod = load(name);
+				if (mod)
+					return mod;
+			}
+			catch { /* not a builtin in this client */ }
+		}
 	}
-	catch { /* not a builtin in this client */ }
 	return undefined;
+}
+
+/** `import('node:fs')` when the frame has no `require`. The test runner can import it too, and must not. */
+async function importHostModule(id: string): Promise<unknown> {
+	if (inNodeTest())
+		return undefined;
+	try {
+		const load = new Function('spec', 'return import(spec)') as (spec: string) => Promise<unknown>;
+		const mod = await load(id);
+		return mod || undefined;
+	}
+	catch {
+		return undefined;
+	}
 }
 
 /** Writes `dir/name` with the desktop filesystem. No dialog. False when that filesystem is not there. */
 async function writeOnDisk(dir: string, name: string, blob: Blob): Promise<boolean> {
-	const fs = (hostModule('node:fs') ?? hostModule('fs')) as HostFs | undefined;
-	const path = (hostModule('node:path') ?? hostModule('path')) as HostPath | undefined;
-	if (!fs?.promises?.writeFile || !path?.join || !path.dirname)
+	const fs = (hostModule('node:fs') ?? hostModule('fs') ?? await importHostModule('node:fs') ?? await importHostModule('fs')) as HostFs | undefined;
+	const path = (hostModule('node:path') ?? hostModule('path') ?? await importHostModule('node:path') ?? await importHostModule('path')) as HostPath | undefined;
+	if (!fs?.promises?.writeFile)
 		return false;
-	const target = path.join(dir, name);
-	await fs.promises.mkdir(path.dirname(target), { recursive: true });
+	const target = path?.join ? path.join(dir, name) : `${dir.replace(/[/\\]+$/, '')}${sepOf(dir)}${name}`;
+	const folder = path?.dirname ? path.dirname(target) : dir.replace(/[/\\]+$/, '');
+	if (fs.promises.mkdir)
+		await fs.promises.mkdir(folder, { recursive: true });
 	await fs.promises.writeFile(target, new Uint8Array(await blob.arrayBuffer()));
 	return true;
 }
