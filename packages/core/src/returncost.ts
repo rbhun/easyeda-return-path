@@ -5,8 +5,9 @@
 // it encloses. Any GND plane is valid; when several cover the trace the closest in z is used
 // (Bottom → Inner2 over Inner1). A via is an edge only where that via actually touches ground
 // copper on both layers. Where the forward trace's centreline lies on reference copper the return
-// is that centreline. The search runs only where the centreline itself is off the copper, and
-// only that is a detour.
+// is that centreline. A short via antipad under the centreline does not fail the whole segment:
+// on-copper stretches snap to the projection and only the gap is searched. The search runs where
+// the centreline itself is off the copper for longer than one antipad, and only that is a detour.
 import { buildChains } from './analyze.js';
 import type { Steps } from './budget.js';
 import { isGroundNet, returnPads } from './dc/rails.js';
@@ -211,6 +212,13 @@ function copperDistance(seed: Uint8Array, copper: Uint8Array, g: Grid): Float64A
   return out;
 }
 
+/**
+ * Longest centreline void still treated as a via antipad, not a plane slot.
+ * Pour-to-via clearance (default 0.25 mm) plus a 0.6 mm pad is about 1.1 mm across; 1.5 mm
+ * leaves room for that without swallowing a real slot.
+ */
+const SHORT_GAP_MM = 1.5;
+
 /** True when every sample of the segment lies on the copper, not merely in a cell whose centre does. */
 function segmentOnCopper(paths: Paths, a: Pt, b: Pt): boolean {
   if (!paths.length) return false;
@@ -232,6 +240,59 @@ function segmentOnCopperOpen(paths: Paths, a: Pt, b: Pt, endClear = 1.0): boolea
   const ux = (b.x - a.x) / L;
   const uy = (b.y - a.y) / L;
   return segmentOnCopper(paths, { x: a.x + ux * endClear, y: a.y + uy * endClear }, { x: b.x - ux * endClear, y: b.y - uy * endClear });
+}
+
+/**
+ * True when the centreline lies on copper except for gaps no longer than maxGap. A single via
+ * antipad under a long track must not fail cover for the whole segment — that sent the search
+ * down the track and let a nearby ground via pull the return onto the wrong plane.
+ */
+function segmentMostlyOnCopper(paths: Paths, a: Pt, b: Pt, maxGap = SHORT_GAP_MM): boolean {
+  if (!paths.length) return false;
+  const L = dist(a, b);
+  if (L < 1e-9) return pointInPaths(a, paths);
+  const n = Math.max(1, Math.ceil(L / 0.05));
+  const step = L / n;
+  let gap = 0;
+  let longest = 0;
+  let anyOn = false;
+  for (let s = 0; s <= n; s++) {
+    const p = { x: a.x + ((b.x - a.x) * s) / n, y: a.y + ((b.y - a.y) * s) / n };
+    if (pointInPaths(p, paths)) {
+      anyOn = true;
+      longest = Math.max(longest, gap);
+      gap = 0;
+    } else gap += step;
+  }
+  longest = Math.max(longest, gap);
+  return anyOn && longest <= maxGap + 1e-9;
+}
+
+/**
+ * Split a segment into runs that are on copper and runs that are not. Used to snap the covered
+ * stretches and search only the voids, instead of one A* over a long track that grazes one antipad.
+ */
+function splitByCopper(paths: Paths, a: Pt, b: Pt): { a: Pt; b: Pt; on: boolean }[] {
+  const L = dist(a, b);
+  if (L < 1e-9) return [{ a, b, on: !!paths.length && pointInPaths(a, paths) }];
+  if (!paths.length) return [{ a, b, on: false }];
+  const n = Math.max(1, Math.ceil(L / 0.05));
+  const samples: { p: Pt; on: boolean }[] = [];
+  for (let s = 0; s <= n; s++) {
+    const p = { x: a.x + ((b.x - a.x) * s) / n, y: a.y + ((b.y - a.y) * s) / n };
+    samples.push({ p, on: pointInPaths(p, paths) });
+  }
+  const parts: { a: Pt; b: Pt; on: boolean }[] = [];
+  let i = 0;
+  while (i < samples.length) {
+    const on = samples[i].on;
+    let j = i + 1;
+    while (j < samples.length && samples[j].on === on) j++;
+    parts.push({ a: samples[i].p, b: samples[j - 1].p, on });
+    i = j;
+  }
+  if (parts.length && dist(parts[parts.length - 1].b, b) > 1e-6) parts[parts.length - 1].b = b;
+  return parts.filter((p, k) => k === 0 || dist(p.a, p.b) > 1e-6);
 }
 
 /** True when both endpoints sit on via pads — a layer hop whose antipads break a strict cover check. */
@@ -901,9 +962,98 @@ export function* solveReturnCost(board: Board, signal: string, ref: Map<number, 
   // Vertices in order from the driver pin to the receiver pin. A single search to the far end would
   // skip a fold of the trace, since a later part of it is also at distance zero. Each vertex is a
   // goal, so the trace is followed and a gap is only the detour between the vertices it separates.
-  const waypoints = orderTrace(tracks, beginPt, endPt).filter((p, i, a) => i === 0 || dist(p, a[i - 1]) > cell);
+  const zOf = (id: number | undefined) => board.stackup.copper.find((l) => l.id === id)?.z ?? sigZ;
+  /**
+   * Closest GND plane that covers the centreline (short antipads allowed). When `prefer` is set and
+   * that plane still covers, keep it: hopping to a nearer plane mid-trace needs a via and was
+   * thrashing Inner1↔Inner2 on boards with patchy inner pours.
+   */
+  /** Signal layer of the stretch the frontier was opened on; null until the first snap/search. */
+  let openSigLayer: number | null = null;
+  const coverLayerFor = (prev: Pt, wp: Pt, prefer = -1): number => {
+    const mid = { x: (prev.x + wp.x) / 2, y: (prev.y + wp.y) / 2 };
+    const sigLayer = project(lines, mid)?.line.layer ?? project(lines, wp)?.line.layer ?? signalLayer;
+    const z = zOf(sigLayer);
+    let cover = -1;
+    let coverZ = Infinity;
+    const viaHop = hopBetweenVias(board, prev, wp);
+    const nearestDz = Math.min(...layers.map((l) => Math.abs(l.z - z)));
+    const covers = (li: number): boolean => {
+      const sheet = sheets.get(layers[li].id) ?? [];
+      return (
+        segmentOnCopper(sheet, prev, wp) ||
+        (viaHop && Math.abs(layers[li].z - z) <= nearestDz + 1e-9 && segmentOnCopperOpen(sheet, prev, wp)) ||
+        segmentMostlyOnCopper(sheet, prev, wp)
+      );
+    };
+    // Keep the open plane only while the signal stays on the same layer. A Top→Bottom hop must
+    // re-pick (Bottom → Inner2 over Inner1). Comparing endpoint projections fails at the via
+    // (both chains meet there), so track the signal layer the frontier was opened on.
+    if (prefer >= 0 && prefer < layers.length && openSigLayer === sigLayer && covers(prefer)) return prefer;
+    for (let li = 0; li < layers.length; li++) {
+      if (!covers(li)) continue;
+      const dz = Math.abs(layers[li].z - z);
+      if (dz < coverZ - 1e-9) {
+        coverZ = dz;
+        cover = li;
+      }
+    }
+    return cover;
+  };
+  let waypoints = orderTrace(tracks, beginPt, endPt).filter((p, i, a) => i === 0 || dist(p, a[i - 1]) > cell);
   if (!waypoints.length) waypoints.push(endPt);
   if (dist(waypoints[waypoints.length - 1], endPt) > cell) waypoints.push(endPt);
+  // One antipad under a long track used to fail cover for the whole segment, so one A* walked the
+  // length and a ground via beside the trace pulled the return onto another plane. Split at copper
+  // voids so covered stretches snap and only the gap is searched.
+  {
+    const expanded: Pt[] = [waypoints[0]];
+    for (let wi = 1; wi < waypoints.length; wi++) {
+      const prev = expanded[expanded.length - 1];
+      const wp = waypoints[wi];
+      let cover = coverLayerFor(prev, wp);
+      // Even when a longer slot keeps mostly-on from succeeding, split against the nearest plane
+      // that still has any copper on the centreline so covered stretches can snap.
+      if (cover < 0) {
+        const mid = { x: (prev.x + wp.x) / 2, y: (prev.y + wp.y) / 2 };
+        const z = zOf(project(lines, mid)?.line.layer ?? project(lines, wp)?.line.layer);
+        let best = -1;
+        let bestZ = Infinity;
+        for (let li = 0; li < layers.length; li++) {
+          const sheet = sheets.get(layers[li].id) ?? [];
+          if (!sheet.length) continue;
+          const n = Math.max(1, Math.ceil(dist(prev, wp) / 0.2));
+          let any = false;
+          for (let s = 0; s <= n && !any; s++) {
+            const p = { x: prev.x + ((wp.x - prev.x) * s) / n, y: prev.y + ((wp.y - prev.y) * s) / n };
+            if (pointInPaths(p, sheet)) any = true;
+          }
+          if (!any) continue;
+          const dz = Math.abs(layers[li].z - z);
+          if (dz < bestZ - 1e-9) {
+            bestZ = dz;
+            best = li;
+          }
+        }
+        cover = best;
+      }
+      if (cover < 0) {
+        if (dist(prev, wp) > cell * 0.5) expanded.push(wp);
+        continue;
+      }
+      const sheet = sheets.get(layers[cover].id) ?? [];
+      if (segmentOnCopper(sheet, prev, wp)) {
+        if (dist(prev, wp) > cell * 0.5) expanded.push(wp);
+        continue;
+      }
+      for (const part of splitByCopper(sheet, prev, wp)) {
+        if (dist(expanded[expanded.length - 1], part.a) > cell * 0.5) expanded.push(part.a);
+        if (dist(expanded[expanded.length - 1], part.b) > cell * 0.5) expanded.push(part.b);
+      }
+      if (dist(expanded[expanded.length - 1], wp) > cell * 0.5) expanded.push(wp);
+    }
+    waypoints = expanded;
+  }
 
   const steps: [number, number][] = [
     [1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1],
@@ -921,9 +1071,16 @@ export function* solveReturnCost(board: Board, signal: string, ref: Map<number, 
     touched.length = 0;
   };
   // The goal of a vertex is the copper cell nearest to it, not every cell within that distance:
-  // a wide disk would let the path arrive on a different part of the trace.
+  // a wide disk would let the path arrive on a different part of the trace. Prefer the open
+  // frontier plane when it reaches, else the plane nearer in z to the signal.
   const goalsFor = (pt: Pt, maxDist: number): { nodes: Set<number>; slack: number } | null => {
+    const sigLayer = project(lines, pt)?.line.layer ?? signalLayer;
+    const z = zOf(sigLayer);
+    // Prefer the open plane only while the signal layer matches; after a Top→Bottom hop, aim for
+    // the nearer plane even if the frontier is still on the old one.
+    const prefer = openSigLayer === sigLayer ? frontierLi() : -1;
     let bestD = Infinity;
+    let bestRank = Infinity;
     let bestLi = -1;
     let bestC = -1;
     for (let rad = cell; bestC < 0 && rad / 2 <= maxDist + 1e-9; rad *= 2)
@@ -931,8 +1088,11 @@ export function* solveReturnCost(board: Board, signal: string, ref: Map<number, 
         const c = nearestCell(g, layers[li].copper, pt, rad);
         if (c < 0) continue;
         const d = dist(cellCentre(g, c % g.nx, Math.floor(c / g.nx)), pt);
-        if (d < bestD) {
+        // Rank: stay on the open plane first, then nearer in z.
+        const rank = (prefer >= 0 && li === prefer ? 0 : 1) * 10 + Math.abs(layers[li].z - z);
+        if (d < bestD - 1e-9 || (Math.abs(d - bestD) <= 1e-9 && rank < bestRank - 1e-9)) {
           bestD = d;
+          bestRank = rank;
           bestLi = li;
           bestC = c;
         }
@@ -954,46 +1114,36 @@ export function* solveReturnCost(board: Board, signal: string, ref: Map<number, 
 
   const raw: Raw[] = [];
   let frontier = starts;
+  const frontierLi = () => (frontier.length ? Math.floor(frontier[0] / N) : -1);
   for (let wi = 0; wi < waypoints.length; wi++) {
     const wp = waypoints[wi];
     // Cost against this segment only, so a later fold of the trace is not a free shortcut back to an earlier vertex.
     const sa = wi === 0 ? wp : waypoints[wi - 1];
     const sb = wi === 0 ? (waypoints[1] ?? wp) : wp;
     const segD = (p: Pt) => distPointSeg(p, sa, sb);
-    // On copper, the return is the forward projection on the closest GND plane that covers it
-    // (any plane is valid; nearer in z wins, so Bottom → Inner2 over Inner1). A gap falls through
-    // to the search, whose cost also prefers the closer plane.
+    // On copper, the return is the forward projection on a covering GND plane (any plane is valid;
+    // nearer in z wins when choosing, but an already-open plane is kept). A gap falls through to
+    // the search.
     if (wi > 0) {
       const prev = waypoints[wi - 1];
-      const zOf = (id: number | undefined) => board.stackup.copper.find((l) => l.id === id)?.z ?? sigZ;
-      // Layer of this stretch: the chain under the midpoint. Via junctions sit on two layers, so
-      // projecting the endpoints alone would call a Bottom hop a Top hop and pick Inner1.
-      const mid = { x: (prev.x + wp.x) / 2, y: (prev.y + wp.y) / 2 };
-      const sigLayer = project(lines, mid)?.line.layer ?? project(lines, wp)?.line.layer;
-      const z = zOf(sigLayer);
-      let cover = -1;
-      let coverZ = Infinity;
+      const cover = coverLayerFor(prev, wp, frontierLi());
+      const sheet = cover >= 0 ? (sheets.get(layers[cover].id) ?? []) : [];
       const viaHop = hopBetweenVias(board, prev, wp);
-      const nearestDz = Math.min(...layers.map((l) => Math.abs(l.z - z)));
-      for (let li = 0; li < layers.length; li++) {
-        const sheet = sheets.get(layers[li].id) ?? [];
-        // Antipads at a via-to-via hop break the strict check. Only the plane nearest in z may then
-        // cover it open; a farther plane must cover strictly, else the search keeps the return on
-        // the trace's own layer around a slot. A single via end never opens cover.
-        const on =
-          segmentOnCopper(sheet, prev, wp) ||
-          (viaHop && Math.abs(layers[li].z - z) <= nearestDz + 1e-9 && segmentOnCopperOpen(sheet, prev, wp));
-        if (!on) continue;
-        const dz = Math.abs(layers[li].z - z);
-        if (dz < coverZ - 1e-9) {
-          coverZ = dz;
-          cover = li;
-        }
-      }
-      if (cover >= 0) {
-        const n = Math.max(1, Math.ceil(dist(prev, wp) / cell));
-        for (let s = 1; s <= n; s++) {
-          const p = { x: prev.x + ((wp.x - prev.x) * s) / n, y: prev.y + ((wp.y - prev.y) * s) / n };
+      // Snap when fully on copper, or when a via-to-via hop is open under the nearer plane (antipads
+      // at the ends only). Without the open snap, A* kept the previous plane across a Top→Bottom hop.
+      const snap =
+        cover >= 0 &&
+        (segmentOnCopper(sheet, prev, wp) || (viaHop && segmentOnCopperOpen(sheet, prev, wp)));
+      if (snap) {
+        const mid = { x: (prev.x + wp.x) / 2, y: (prev.y + wp.y) / 2 };
+        openSigLayer = project(lines, mid)?.line.layer ?? project(lines, wp)?.line.layer ?? openSigLayer;
+        const L = dist(prev, wp);
+        const clear = viaHop && !segmentOnCopper(sheet, prev, wp) ? Math.min(1.0, L / 3) : 0;
+        const a = clear > 0 ? { x: prev.x + ((wp.x - prev.x) / L) * clear, y: prev.y + ((wp.y - prev.y) / L) * clear } : prev;
+        const b = clear > 0 ? { x: wp.x - ((wp.x - prev.x) / L) * clear, y: wp.y - ((wp.y - prev.y) / L) * clear } : wp;
+        const n = Math.max(1, Math.ceil(dist(a, b) / cell));
+        for (let s = 0; s <= n; s++) {
+          const p = { x: a.x + ((b.x - a.x) * s) / n, y: a.y + ((b.y - a.y) * s) / n };
           const last = raw[raw.length - 1];
           if (last && dist(last, p) < cell * 0.25) continue;
           raw.push({ x: p.x, y: p.y, layer: layers[cover].id, d: 0 });
@@ -1074,6 +1224,8 @@ export function* solveReturnCost(board: Board, signal: string, ref: Map<number, 
     const skip = raw.length && dist(raw[raw.length - 1], leg[0]) < 1e-6 ? 1 : 0;
     for (let i = skip; i < leg.length; i++) raw.push(leg[i]);
     frontier = [hit];
+    const mid = wi > 0 ? { x: (waypoints[wi - 1].x + wp.x) / 2, y: (waypoints[wi - 1].y + wp.y) / 2 } : wp;
+    openSigLayer = project(lines, mid)?.line.layer ?? project(lines, wp)?.line.layer ?? openSigLayer;
   }
   if (raw.length < 2) return null;
   // A later stop can sit in a dead-end pocket of the pour. The search is then forced in and back

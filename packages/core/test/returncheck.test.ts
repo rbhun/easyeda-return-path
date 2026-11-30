@@ -417,16 +417,15 @@ const DONGLE = '/cursor/stores/bc-01a2143d-9758-74db-861f-6707c9e39ded/internal/
 test('dongle CS and RAD_RX match the check', { skip: !existsSync(DONGLE) }, async () => {
   const { loadBoard } = await import('../../cli/src/easyeda/load.js');
   const board = loadBoard(DONGLE);
-  // The drawn CS return keeps three loops the solver already reports (about 4, 8 and 8 mm²).
-  // Each is a note (h² ≤ dA < 9h²). Together r is about 0.4. Closure and the return vias no longer
-  // add a second penalty, so the score sits just over 70 and stays out of the 90s.
+  // After short antipads no longer fail cover for a whole track, CS keeps one real note (~7.5 mm²)
+  // instead of three. r drops under 0.2 and the score stays Fair.
   const cs = checkReturn(board, analyzeNet(board, 'CS', { drivers: ['U12'] }), { driver: 'U12', edge: 'normal', drive: 'push-pull' });
   assert.equal(cs.driver, 'U12');
   assert.ok(!cs.excursions.some((e) => e.grade === 'flag'), cs.excursions.map((e) => `${e.grade} ${e.dA.toFixed(1)}`).join(', '));
   const notes = cs.excursions.filter((e) => e.grade === 'note');
-  assert.equal(notes.length, 3, notes.map((e) => e.dA.toFixed(1)).join(', '));
-  assert.ok(notes.every((e) => e.dA > 2 && e.dA < 12));
-  assert.ok(cs.r > 0.3 && cs.r < 0.55, `CS r ${cs.r}`);
+  assert.equal(notes.length, 1, notes.map((e) => e.dA.toFixed(1)).join(', '));
+  assert.ok(notes[0].dA > 2 && notes[0].dA < 12, `note dA ${notes[0].dA}`);
+  assert.ok(cs.r > 0.1 && cs.r < 0.3, `CS r ${cs.r}`);
   assert.ok(cs.hops.every((h) => h.grade !== 'flag'), cs.hops.map((h) => `${h.grade} ${h.distance.toFixed(2)}`).join(', '));
   assert.ok(cs.score >= 70 && cs.score < 90, `CS score ${cs.score}`);
   assert.equal(cs.status, 'Fair');
@@ -483,10 +482,10 @@ test('saved dongle: OSC_IN, OSC_OUT and BCLK keep the scored return', { skip: !S
     assert.equal(bclk.excursions.length, 0, file);
 
     if (file.endsWith('.epro2')) {
-      // No named driver. The solve still starts at U12's ground via, 6 mm from the pin.
-      // That lead is the closure, not a 22 mm² detour around RAD_BCLK.
+      // No named driver. The solve still starts at U12's ground via. Short antipads are minor
+      // ticks only, so the score is 100 and RAD_BCLK is not blamed for a false detour.
       const pcm = checkReturn(board, analyzeNet(board, 'RAD_PCM_IN'), { edge: 'normal', drive: 'push-pull' });
-      assert.equal(pcm.score, 91, file);
+      assert.equal(pcm.score, 100, file);
       assert.ok(!pcm.terms.some((t) => /RAD_BCLK/.test(t.text)), pcm.terms.map((t) => t.text).join('; '));
     }
   }

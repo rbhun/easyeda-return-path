@@ -136,8 +136,8 @@ test('a gap the projection crosses is routed around and marked', () => {
   assert.ok(minor.length === 1, `one minor cut, got ${an.returnPath.marks.map((m) => m.kind).join(',')}`);
   assert.ok(Math.abs(minor[0].at.x - 15) < 1.5, `mark at the gap, x=${minor[0].at.x}`);
   assert.ok(minor[0].area < 1.6 * 1.6, `area ${minor[0].area} is under h²`);
-  const near = an.returnPath.traces.flatMap((t) => t.pts).filter((p) => Math.abs(p.x - 15) < 0.3);
-  assert.ok(near.length && near.some((p) => Math.abs(p.y - 10) > 0.3), 'the return goes around the cut in the projection');
+  const near = an.returnPath.traces.flatMap((t) => t.pts).filter((p) => Math.abs(p.x - 15) < 0.5);
+  assert.ok(near.length && near.some((p) => Math.abs(p.y - 10) > 0.15), 'the return goes around the cut in the projection');
   assert.ok(an.findings.some((f) => f.kind === 'minor-cut' || f.kind === 'return-detour'), 'a cut the projection hits is a finding');
 });
 
@@ -417,5 +417,77 @@ test('a Bottom chain returns on Inner2, not the first GND plane in the stack', (
   assert.ok(
     !an.returnPath.traces.some((t) => t.layer === IN1 && t.pts.some((p) => p.x > 11 && p.x < 17)),
     'no Inner1 return along the open Bottom centreline',
+  );
+});
+
+test('a via antipad mid-track does not let a GND via pull the return off the nearer plane', () => {
+  // Top → Bottom long run. Both inners are solid GND; rebuild cuts a foreign via antipad under the
+  // Bottom centreline. A GND via sits beside the trace with a scrap of top ground. Cover must still
+  // snap to Inner2 after the antipad; the return must not hop through Top at that ground via.
+  const IN1 = 15;
+  const IN2 = 16;
+  const outline = [rect(20, 10, 48, 28)];
+  const hole = { x: 14.5, y: 10 };
+  const gndVia = { x: 22, y: 11.2 };
+  const plane = [rect(20, 10, 44, 24)];
+  const tracks: Track[] = [
+    { id: 't0', net: 'SIG', layer: TOP, a: { x: 2, y: 10 }, b: { x: 10, y: 10 }, width: 0.2 },
+    { id: 't1', net: 'SIG', layer: BOT, a: { x: 10, y: 10 }, b: { x: 28, y: 10 }, width: 0.2 },
+  ];
+  const pads = ends.map((p) => (p.id === 's1' ? { ...p, at: { x: 2, y: 10 } } : p.id === 's2' ? { ...p, at: { x: 28, y: 10 } } : p));
+  const b: Board = {
+    outline,
+    stackup: {
+      copper: [
+        { id: TOP, name: 'Top Layer', index: 0, z: 0, thicknessMm: 0.035 },
+        { id: IN1, name: 'Inner1', index: 1, z: 0.21, thicknessMm: 0.017 },
+        { id: IN2, name: 'Inner2', index: 2, z: 1.275, thicknessMm: 0.017 },
+        { id: BOT, name: 'Bottom Layer', index: 3, z: 1.485, thicknessMm: 0.035 },
+      ],
+      dielectrics: [
+        { name: 'pp1', thicknessMm: 0.21 },
+        { name: 'core', thicknessMm: 1.065 },
+        { name: 'pp2', thicknessMm: 0.21 },
+      ],
+    },
+    nets: ['SIG', 'GND', '3V3'],
+    tracks,
+    vias: [
+      { id: 'g0', net: 'GND', at: { x: 1, y: 8 }, drill: 0.3, diameter: 0.6, stitching: true },
+      { id: 'sv0', net: 'SIG', at: { x: 10, y: 10 }, drill: 0.3, diameter: 0.6, stitching: false },
+      { id: 'fx', net: '3V3', at: hole, drill: 0.3, diameter: 0.6, stitching: false },
+      { id: 'gnd', net: 'GND', at: gndVia, drill: 0.3, diameter: 0.6, stitching: true },
+    ],
+    pads,
+    components: [
+      { id: 'u1', designator: 'U1', at: { x: 2, y: 10 }, rotation: 0, layer: TOP, padIds: ['s1', 'g1'] },
+      { id: 'u2', designator: 'U2', at: { x: 28, y: 10 }, rotation: 0, layer: TOP, padIds: ['s2'] },
+    ],
+    pours: [
+      { id: 'p1', net: 'GND', layer: IN1, name: 'Inner1 GND', priority: 1, outline: outline, poured: plane },
+      { id: 'p2', net: 'GND', layer: IN2, name: 'Inner2 GND', priority: 1, outline: outline, poured: plane },
+      { id: 'pt', net: 'GND', layer: TOP, name: 'Top GND', priority: 1, outline: [rect(22, 11.2, 2, 2)], poured: [rect(22, 11.2, 2, 2)] },
+    ],
+    keepouts: [],
+    warnings: [],
+  };
+  const an = analyzeNet(b, 'SIG', { drivers: ['U1'] });
+  const bottomReturn = an.returnPath.traces.filter((t) => t.signalLayer === BOT);
+  assert.ok(
+    bottomReturn.some((t) => t.layer === IN2 && t.pts.some((p) => p.x >= 15)),
+    'Bottom return sits on Inner2 past the antipad',
+  );
+  assert.ok(
+    !bottomReturn.some((t) => t.layer === TOP),
+    'the GND via beside the trace does not pull the return onto Top',
+  );
+  assert.ok(
+    !an.returnPath.transitions.some((v) => dist(v.at, gndVia) < 0.8),
+    'no layer change through the attracting GND via',
+  );
+  // The open Bottom centreline past the antipad must not ride Inner1 (farther) then hop at the via.
+  assert.ok(
+    !bottomReturn.some((t) => t.layer === IN1 && t.pts.some((p) => p.x > 16 && p.x < 26)),
+    'no Inner1 return along the open Bottom centreline past the antipad',
   );
 });
