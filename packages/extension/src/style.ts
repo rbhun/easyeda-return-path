@@ -4,17 +4,15 @@ import { readStored, writeStored } from './runner';
 
 export type Rgba = { r: number; g: number; b: number; alpha: number };
 
-// Marker colour is 0–1 per channel, including alpha. On the current client a channel above 1 makes
-// the whole marker white (not a per-channel clip), so RGB 255 with alpha 1 was still white and
-// changing the named colour did nothing. Alpha 255 was the same. Only 0 and 1 are used for RGB.
+// Documented EasyEDA Pro indicator-marker colour format: RGB 0–255 (pure 0/255 channels) with alpha 1.
 export const PALETTE = {
-	red: { r: 1, g: 0, b: 0, alpha: 1 },
-	yellow: { r: 1, g: 1, b: 0, alpha: 1 },
-	green: { r: 0, g: 1, b: 0, alpha: 1 },
-	cyan: { r: 0, g: 1, b: 1, alpha: 1 },
-	blue: { r: 0, g: 0, b: 1, alpha: 1 },
-	magenta: { r: 1, g: 0, b: 1, alpha: 1 },
-	white: { r: 1, g: 1, b: 1, alpha: 1 },
+	red: { r: 255, g: 0, b: 0, alpha: 1 },
+	yellow: { r: 255, g: 255, b: 0, alpha: 1 },
+	green: { r: 0, g: 255, b: 0, alpha: 1 },
+	cyan: { r: 0, g: 255, b: 255, alpha: 1 },
+	blue: { r: 0, g: 0, b: 255, alpha: 1 },
+	magenta: { r: 255, g: 0, b: 255, alpha: 1 },
+	white: { r: 255, g: 255, b: 255, alpha: 1 },
 } satisfies Record<string, Rgba>;
 export type ColourName = keyof typeof PALETTE;
 

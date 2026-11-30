@@ -2,6 +2,12 @@
 
 Every change raises the patch number (`0.1.x`) and adds an entry here, newest first. The major and minor numbers change only when the owner declares a milestone; that entry's heading then ends with `- Milestone: <name>`. One version covers the whole repository: `packages/extension/extension.json` and every workspace `package.json` carry it, and the `.eext` file name includes it. `npm run check:version` checks this, and CI checks on pull requests that only the patch number went up (unless a milestone is declared).
 
+## [0.1.117] - 2026-11-30
+
+From Balazs, on 0.1.113: overlay colours still did not work with 0/1 RGB.
+
+- **Restore documented marker colour encoding (RGB 0–255 with alpha 1).** Reverts 0.1.113's 0/1 RGB palette and `mcp.rcp.showFindings` channel scaling back to the documented `{ r, g, b, alpha }` format (`0` or `255` for RGB, `alpha: 1`). No other changes.
+
 ## [0.1.115] - 2026-11-30
 
 From Balazs, on the 4-layer board. A full return plane should leave the scores high, apart from a long via detour.

@@ -55,7 +55,7 @@ test('wizard step 1 with the guessed defaults, then the DC overlay', async () =>
 	const colors = new Set(mock.markers.map(m => JSON.stringify(m.color)));
 	const allowed = new Set([DC_COLORS.supply, DC_COLORS.supplyOther, DC_COLORS.return, DC_COLORS.returnOther, DC_COLORS.bottleneck].map(c => JSON.stringify(c)));
 	assert.ok([...colors].every(c => allowed.has(c)) && [DC_COLORS.supply, DC_COLORS.return, DC_COLORS.returnOther, DC_COLORS.bottleneck].every(c => colors.has(JSON.stringify(c))), [...colors].join(' '));
-	assert.ok(mock.markers.every(m => ['r', 'g', 'b'].every(k => [0, 1].includes((m.color as Record<string, number>)[k]))), 'RGB channels only 0 or 1: a value above 1 draws the marker white');
+	assert.ok(mock.markers.every(m => ['r', 'g', 'b'].every(k => [0, 255].includes((m.color as Record<string, number>)[k]))), 'documented RGB 0–255 channels (0 or 255)');
 	assert.ok(mock.markers.every(m => m.shape.type === 'line' || m.shape.type === 'circle'));
 	const of = (c: unknown) => mock.markers.filter(m => JSON.stringify(m.color) === JSON.stringify(c));
 	assert.ok([...of(DC_COLORS.supply), ...of(DC_COLORS.supplyOther)].every(m => m.width === 2) && [...of(DC_COLORS.return), ...of(DC_COLORS.returnOther)].every(m => m.width === 5), 'supply thin, return thick');
@@ -428,8 +428,8 @@ test('panel: opens without blocking, runs DC from a button, shows the result the
 	assert.equal(mock.infoDialogs.length, 0, 'no modal result dialog');
 	assert.match(mock.toasts.at(-1)!, /result is in the Return Path panel/);
 
-	const yellow = JSON.stringify({ r: 1, g: 1, b: 0, alpha: 1 });
-	const white = JSON.stringify({ r: 1, g: 1, b: 1, alpha: 1 });
+	const yellow = JSON.stringify({ r: 255, g: 255, b: 0, alpha: 1 });
+	const white = JSON.stringify({ r: 255, g: 255, b: 255, alpha: 1 });
 	const supplyCount = mock.markers.filter(m => JSON.stringify(m.color) === yellow).length;
 	mock.panelSend({ cmd: 'style', style: { forwardTop: { colour: 'white', width: 4 } } });
 	for (let i = 0; i < 40 && mock.markers.filter(m => JSON.stringify(m.color) === white).length < supplyCount; i++)

@@ -67,7 +67,7 @@ async function paint(groups: MarkerGroup[]): Promise<number> {
 			const { colour, width, visible } = roleColour(grp.role, grp.inner);
 			if (!visible)
 				break;
-			// A fresh plain object: the API example uses { r, g, b, alpha } on a 0–1 scale.
+			// A fresh plain object: the API example uses { r, g, b, alpha } with RGB 0–255 and alpha 1.
 			const rgba = { r: colour.r, g: colour.g, b: colour.b, alpha: colour.alpha };
 			if (await eda.dmt_EditorControl.generateIndicatorMarkers(markers, rgba, width, false, tabId))
 				n += markers.length;
