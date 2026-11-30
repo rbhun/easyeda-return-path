@@ -417,29 +417,32 @@ const DONGLE = '/cursor/stores/bc-01a2143d-9758-74db-861f-6707c9e39ded/internal/
 test('dongle CS and RAD_RX match the check', { skip: !existsSync(DONGLE) }, async () => {
   const { loadBoard } = await import('../../cli/src/easyeda/load.js');
   const board = loadBoard(DONGLE);
-  // The drawn CS return keeps three loops the solver already reports (about 4, 8 and 8 mm²).
-  // Each is a note (h² ≤ dA < 9h²). Together r is about 0.4. Closure and the return vias no longer
-  // add a second penalty, so the score sits just over 70 and stays out of the 90s.
+  // One gap used to mark the whole run as off the plane, so the walk beside the trace was
+  // scored as extra loops. CS keeps the one gap that is really off the copper, about 4 mm²
+  // around TIMER. The score stays in the 90s. Closure and the return vias add nothing more.
   const cs = checkReturn(board, analyzeNet(board, 'CS', { drivers: ['U12'] }), { driver: 'U12', edge: 'normal', drive: 'push-pull' });
   assert.equal(cs.driver, 'U12');
   assert.ok(!cs.excursions.some((e) => e.grade === 'flag'), cs.excursions.map((e) => `${e.grade} ${e.dA.toFixed(1)}`).join(', '));
   const notes = cs.excursions.filter((e) => e.grade === 'note');
-  assert.equal(notes.length, 3, notes.map((e) => e.dA.toFixed(1)).join(', '));
-  assert.ok(notes.every((e) => e.dA > 2 && e.dA < 12));
-  assert.ok(cs.r > 0.3 && cs.r < 0.55, `CS r ${cs.r}`);
+  assert.equal(notes.length, 1, notes.map((e) => e.dA.toFixed(1)).join(', '));
+  assert.ok(notes[0].dA > 2 && notes[0].dA < 8, `CS note ${notes[0].dA}`);
+  assert.ok(cs.r > 0.05 && cs.r < 0.2, `CS r ${cs.r}`);
   assert.ok(cs.hops.every((h) => h.grade !== 'flag'), cs.hops.map((h) => `${h.grade} ${h.distance.toFixed(2)}`).join(', '));
-  assert.ok(cs.score >= 70 && cs.score < 90, `CS score ${cs.score}`);
-  assert.equal(cs.status, 'Fair');
+  assert.ok(cs.score >= 90, `CS score ${cs.score}`);
+  assert.equal(cs.status, 'Good');
 
-  // RAD_RX leaves the trace at U16 and only rejoins near the far end, so the one loop is about 100 mm²
-  // (a flag). The ground via on that lead is the closure, not a second layer-transition flag.
+  // RAD_RX's long walk beside the trace was on the plane. The gap that remains is about 10 mm²
+  // around 3V3, a note. On a slow edge the score stays in the 90s. The ground via on that lead
+  // is the closure, not a second layer-transition flag.
   const rx = checkReturn(board, analyzeNet(board, 'RAD_RX', { drivers: ['U16'] }), { driver: 'U16', edge: 'slow', drive: 'push-pull' });
   const flagged = rx.excursions.filter((e) => e.grade === 'flag');
-  assert.equal(flagged.length, 1, rx.excursions.map((e) => `${e.grade} ${e.dA.toFixed(1)}`).join(', '));
-  assert.ok(flagged[0].dA > 60 && flagged[0].dA < 140, `RAD_RX dA ${flagged[0].dA}`);
-  assert.ok(rx.r > 1.2 && rx.r < 3, `RAD_RX r ${rx.r}`);
+  assert.equal(flagged.length, 0, rx.excursions.map((e) => `${e.grade} ${e.dA.toFixed(1)}`).join(', '));
+  const rxNotes = rx.excursions.filter((e) => e.grade === 'note');
+  assert.equal(rxNotes.length, 1, rx.excursions.map((e) => `${e.grade} ${e.dA.toFixed(1)}`).join(', '));
+  assert.ok(rxNotes[0].dA > 6 && rxNotes[0].dA < 14, `RAD_RX dA ${rxNotes[0].dA}`);
+  assert.ok(rx.r > 0.1 && rx.r < 0.4, `RAD_RX r ${rx.r}`);
   assert.ok(rx.hops.every((h) => h.fromSignalVia), rx.hops.map((h) => h.grade).join(', '));
-  assert.ok(rx.score < 70, `RAD_RX score ${rx.score}`);
+  assert.ok(rx.score >= 90, `RAD_RX score ${rx.score}`);
   const gnd = rx.closures.find((c) => c.kind === 'gnd');
   assert.ok(gnd && rx.driver === 'U16', JSON.stringify(gnd));
 	assert.ok(!/U12/.test(gnd!.text));
