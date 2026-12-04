@@ -10,7 +10,7 @@ import { disposePublicBus, initPublicBus, type ParsedDcRequest, type ParsedHfReq
 import { carriesCurrent, drawDc } from './dc-overlay';
 import { addPinNames, readBoard, selectedNet, selectedNets, selectedPart, type SelectedPart } from './eda-board';
 import { clearOverlay, drawAnalysis, leftoverOverlay, overlayNet, overlayState, replaceCheckMarkers, toggleOverlay } from './overlay';
-import { autoOpenPanel, clearReport, disposePanel, forwardCheckRedraw, forwardDropTrace, forwardOverlayCommand, initPanel, panelReady, openPanel, publishState, releaseOverlay, report, setBusWarning, shareLastRun, sharedLastRun } from './panel';
+import { autoOpenPanel, clearReport, disposePanel, forwardCheckRedraw, forwardDropTrace, forwardOverlayCommand, initPanel, panelReady, openPanel, publishState, releaseOverlay, report, setBusWarning, shareLastRun, sharedLastRun, tryFixesOn } from './panel';
 import { beginRun, boardSizes, cancelRunning, checkpoint, chosenRunFolder, endRun, guarded, log, logFileProblem, logFilePath, logStartup, readStored, recordResult, runFolderStatus, runSteps, savedLog, saveLogAs, setRunFolder as storeRunFolder, timed, toast, unwrittenRun, writeStored, writeUnwrittenRun } from './runner';
 import { checkStalePublicBusHandler, getServiceStatus, hasCheckedStaleBus, registerRcpServices, unregisterRcpServices, RCP_TOPICS } from './rcp/service';
 import type { RcpHost } from './rcp/types';
@@ -514,7 +514,7 @@ async function writeChecks(checks: NetCheck[]): Promise<void> {
 async function executeHfAnalysis(
 	board: Board,
 	net: string,
-	opts: { drivers: string[]; hz?: number; hzSource?: 'explicit' | 'config'; info: BoardInfo; draw: boolean; timeBudgetMs: number; rememberRun: boolean; returnGridMm?: number },
+	opts: { drivers: string[]; hz?: number; hzSource?: 'explicit' | 'config'; info: BoardInfo; draw: boolean; timeBudgetMs: number; rememberRun: boolean; returnGridMm?: number; fixes?: boolean },
 ): Promise<{ summary: string; lines: string[]; findings: Finding[]; hf: PublicHfResult; score: CheckView }> {
 	const title = t('Return path');
 	const known = netInfo(opts.info, net);
@@ -535,7 +535,8 @@ async function executeHfAnalysis(
 	const scored = scoreSolved(board, solved, { edge, drive, ...(loop ? { loop } : {}) });
 	const { analysis } = scored;
 	// What fixing the largest deductions would score, made on a copy of the board as core's fixGains does offline.
-	const fixes = await runSteps(fixGainsSteps(board, net, { drivers, edge, drive, ...(loop ? { loop } : {}) }, scored, opts.returnGridMm !== undefined ? { returnGridMm: opts.returnGridMm } : {}), { title: t('Trying fixes'), timeBudgetMs: opts.timeBudgetMs, percent: hfPercent() });
+	// Only with the panel's "Try fixes" box (or `fixes` over the bridge): each fix tried is another solve.
+	const fixes = !(opts.fixes ?? tryFixesOn()) ? [] : await runSteps(fixGainsSteps(board, net, { drivers, edge, drive, ...(loop ? { loop } : {}) }, scored, opts.returnGridMm !== undefined ? { returnGridMm: opts.returnGridMm } : {}), { title: t('Trying fixes'), timeBudgetMs: opts.timeBudgetMs, percent: hfPercent() });
 	const checked = fixes.length ? { ...scored.check, fixes } : scored.check;
 	const all = assignChokes(board, [...readChecks().filter(c => !sameNet(c.net, net)), checked]);
 	await writeChecks(all);
@@ -1096,6 +1097,7 @@ const publicExecutor: PublicRunExecutor = {
 			draw: req.draw,
 			timeBudgetMs: req.timeoutMs ?? hfTimeouts.budgetMs,
 			rememberRun: req.draw,
+			...(req.fixes !== undefined ? { fixes: req.fixes } : {}),
 		});
 		await report(t('Return path'), out.lines, { open: false, toast: false, score: out.score });
 		return out;

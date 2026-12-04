@@ -14,7 +14,7 @@
 import { sameNet, type CheckView } from '@returnpath/core';
 import extensionConfig from '../extension.json' with { type: 'json' };
 import { adoptOverlay, clearOverlay, forgetOverlay, leftoverOverlay, overlayGroups, overlayNet, overlayState, restyleOverlay, zoomTo, type MarkerGroup } from './overlay';
-import { after, log, toast } from './runner';
+import { after, log, readStored, toast, writeStored } from './runner';
 import { currentStyle, DEFAULT_STYLE, INNER_CYCLE, PALETTE, ROLE_LABELS, ROLE_USE, ROLES, saveStyle, setSharedStyle, type Role, type RoleStyle } from './style';
 import { installEditorKeys, setPanelEscapeGrab } from './editor-keys';
 import { t } from './i18n';
@@ -36,6 +36,7 @@ export type PanelCommand = { to?: string } & (
 	| { cmd: 'restyle' }
 	| { cmd: 'style'; style: Partial<Record<Role, Partial<RoleStyle>>> }
 	| { cmd: 'resetStyle' }
+	| { cmd: 'tryFixes'; on: boolean }
 	| { cmd: 'adopt'; snapshot: Snapshot }
 	| { cmd: 'zoom'; at: { x: number; y: number } }
 	| { cmd: 'netprop'; net: string; edge?: 'fast' | 'normal' | 'slow'; drive?: 'push-pull' | 'open-drain' }
@@ -380,6 +381,11 @@ async function onCommand(m: PanelCommand): Promise<void> {
 		publishState();
 		return;
 	}
+	if (m.cmd === 'tryFixes') {
+		await writeStored(TRY_FIXES_KEY, m.on ? '1' : '0');
+		publishState();
+		return;
+	}
 	if (m.cmd === 'adopt') {
 		adopt(m.snapshot);
 		publishState();
@@ -534,6 +540,16 @@ function overlayNow(): Shared['overlay'] {
 	return shared.overlayOwner ? shared.overlay : leftover() ? 'shown' : 'none';
 }
 
+const TRY_FIXES_KEY = 'tryFixes';
+
+/**
+ * The panel's "Try fixes" box: an HF check also tries a fix for each of the largest deductions and
+ * scores the net again with it. Off by default, as each fix tried is another solve of the net.
+ */
+export function tryFixesOn(): boolean {
+	return readStored(TRY_FIXES_KEY) === '1';
+}
+
 export function publishState(): void {
 	if (!subscribed || subscribed !== bus())
 		return;
@@ -567,6 +583,7 @@ function publishStateNow(): void {
 		overlay: overlayNow(),
 		leftover: leftover(),
 		lastRun: host?.lastRunLabel(),
+		tryFixes: tryFixesOn(),
 		selection: shared.selection,
 		result: shared.result,
 		roles: ROLES.filter(r => !kind || ROLE_USE[r].includes(kind)).map(r => ({ role: r, label: t(ROLE_LABELS[r]), colour: style[r].colour, width: style[r].width, visible: style[r].visible, isDefault: style[r].colour === DEFAULT_STYLE[r].colour && style[r].width === DEFAULT_STYLE[r].width && style[r].visible === DEFAULT_STYLE[r].visible })),

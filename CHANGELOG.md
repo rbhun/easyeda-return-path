@@ -2,6 +2,13 @@
 
 Every change raises the patch number (`0.1.x`) and adds an entry here, newest first. The major and minor numbers change only when the owner declares a milestone; that entry's heading then ends with `- Milestone: <name>`. One version covers the whole repository: `packages/extension/extension.json` and every workspace `package.json` carry it, and the `.eext` file name includes it. `npm run check:version` checks this, and CI checks on pull requests that only the patch number went up (unless a milestone is declared).
 
+## [0.1.128] - 2026-12-04
+
+Trying fixes made every HF check of a net below Good two to five times slower.
+
+- **"Try fixes (slower)" box in the panel**, under the Analyse buttons, off by default and kept with the extension's settings. Ticked, an HF check tries the fixes as in 0.1.127 and lists them with their scores; unticked, it scores the net only. Over the bridge, `fixes: true` or `false` on an HF request overrides the box (anything else is rejected), and `hf.fixes` is empty when fixes were not tried. The CLI audit still tries them unless given `--no-fixes`.
+- **Tests:** the bridge test checks fixes are off by default, tried with `fixes: true`, tried with the box ticked unless the request says `fixes: false`, and off again when it is unticked; and that the panel page has the box, sends it and shows the saved state. A bad `fixes` value is rejected.
+
 ## [0.1.127] - 2026-12-04
 
 A return that could not reach the far end cost nothing, and a lower score did not say what would raise it.

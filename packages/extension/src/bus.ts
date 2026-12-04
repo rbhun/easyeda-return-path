@@ -13,7 +13,8 @@
  *      directly to the reply object (and also posts to `replyTopic` if one was explicitly set).
  * - Request payload (object or JSON string):
  *   - Common: `{ kind: 'hf' | 'dc', requestId?, replyTopic?, draw?: boolean, timeoutMs?: number }`
- *   - HF:     `{ kind: 'hf', net, speed?: number | string, speedHz?: number, drivers?: string | string[], source?: string }`
+ *   - HF:     `{ kind: 'hf', net, speed?: number | string, speedHz?: number, drivers?: string | string[], source?: string, fixes?: boolean }`
+ *     `fixes` tries a fix for the largest deductions and re-scores (slow); default: the panel's "Try fixes" box.
  *   - DC:     `{ kind: 'dc', rail (or net), railNets?: string[], ground?, source?, loads?: string[], currents?: Record<string, number | string> | string, focus?: string }`
  * - Reply payload:
  *   `{ requestId?, ok, version, kind?, durationMs, summary?, lines?, findings?, hf?, dc?, logPath?, resultsPath?, error? }`
@@ -166,6 +167,8 @@ export interface ParsedHfRequest {
 	drivers?: string[];
 	draw: boolean;
 	timeoutMs?: number;
+	/** Try fixes for the largest deductions; undefined: the panel's setting. */
+	fixes?: boolean;
 }
 
 export interface ParsedDcRequest {
@@ -511,6 +514,8 @@ function parsePayload(raw: unknown): { kind: 'hf'; req: ParsedHfRequest } | { ki
 			throw new Error('Missing required "net" for HF analysis.');
 		const hz = parseSpeedHz(obj);
 		const hzSource = hz !== undefined ? (obj.speedSource === 'config' ? 'config' : 'explicit') : undefined;
+		if (obj.fixes !== undefined && typeof obj.fixes !== 'boolean')
+			throw new Error('Invalid "fixes": expected a boolean.');
 		return {
 			kind: 'hf',
 			req: {
@@ -520,6 +525,7 @@ function parsePayload(raw: unknown): { kind: 'hf'; req: ParsedHfRequest } | { ki
 				drivers: parseDrivers(obj),
 				draw,
 				timeoutMs,
+				...(obj.fixes !== undefined ? { fixes: obj.fixes as boolean } : {}),
 			},
 		};
 	}

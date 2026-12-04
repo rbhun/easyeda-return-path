@@ -76,10 +76,8 @@ test('public bus HF run via publishPublic returns structured findings, log paths
 	assert.ok(Array.isArray(scoring.findings) && scoring.findings.length > 0);
 	if (reply.hf.score < 100) assert.ok(scoring.deductions.length > 0, 'a score under 100 names its deductions');
 	for (const d of scoring.deductions) assert.ok(d.points > 0 && d.text && d.fix && Number.isFinite(d.at.x));
-	// Fixes are tried below Good only; each one raises the score it was measured from.
-	assert.ok(Array.isArray(reply.hf.fixes));
-	if (reply.hf.score >= 90) assert.deepEqual(reply.hf.fixes, []);
-	for (const f of reply.hf.fixes) assert.ok(f.score > f.from && f.text && Number.isFinite(f.at.x));
+	// Fixes are tried only when asked (the panel's "Try fixes" box, off by default, or fixes: true).
+	assert.deepEqual(reply.hf.fixes, []);
 	assert.equal(reply.findings.length, expected.length);
 	assert.match(reply.summary, /^CLK: \d+ finding\(s\), \d+ overlay marker\(s\)\.$/);
 	assert.ok(reply.hf.markers > 0 && mock.markers.length === reply.hf.markers);
@@ -92,6 +90,38 @@ test('public bus HF run via publishPublic returns structured findings, log paths
 	assert.equal(mock.wizard.opens, 0);
 	assert.equal(mock.iframes.size, 0, 'does not auto-open the panel window');
 	assert.equal(mock.toasts.length, 0);
+});
+
+test('the panel "Try fixes" box is off by default; ticked, an HF check tries fixes, as fixes: true over the bridge does', async () => {
+	const mock = activateWith(demoBoard);
+	await ext.showPanel();
+	const states = () => mock.published.filter(p => p.topic === 'returnpath.panel.state').map(p => p.message);
+	const html = (await import('node:fs')).readFileSync(new URL('../iframe/index.html', import.meta.url), 'utf8');
+	assert.ok(html.includes('id="fixes"') && html.includes("cmd: 'tryFixes', on: $('fixes').checked") && html.includes('$(\'fixes\').checked = !!s.tryFixes'), 'the page has the box, sends it and shows the saved state');
+	mock.panelSend({ cmd: 'hello' });
+	assert.equal(states().at(-1).tryFixes, false);
+	const run = async (extra: Record<string, unknown> = {}) => {
+		const replyP = waitForReply(mock);
+		mock.eda.sys_MessageBus.publishPublic(TOPIC_PUBLIC_RUN, { kind: 'hf', net: 'CLK', drivers: 'U1', draw: false, ...extra });
+		return replyP;
+	};
+	const off = await run();
+	assert.ok(off.hf.score < 90, `CLK ${off.hf.score}`);
+	assert.deepEqual(off.hf.fixes, [], 'not tried by default');
+	const asked = await run({ fixes: true });
+	assert.ok(asked.hf.fixes.length > 0, 'fixes: true tries them');
+	for (const f of asked.hf.fixes) assert.ok(f.score > f.from && f.text && Number.isFinite(f.at.x));
+	assert.ok(asked.lines.some((l: string) => /^Fix: .* → \d+\/100 \(\+\d+\)\.$/.test(l)), 'the report lists them');
+	mock.panelSend({ cmd: 'tryFixes', on: true });
+	for (let i = 0; i < 40 && !states().at(-1).tryFixes; i++)
+		await new Promise(r => setTimeout(r, 25));
+	assert.equal(states().at(-1).tryFixes, true, 'the box stays ticked');
+	assert.deepEqual((await run()).hf.fixes, asked.hf.fixes, 'the box ticked: tried');
+	assert.deepEqual((await run({ fixes: false })).hf.fixes, [], 'fixes: false wins over the box');
+	mock.panelSend({ cmd: 'tryFixes', on: false });
+	for (let i = 0; i < 40 && states().at(-1).tryFixes; i++)
+		await new Promise(r => setTimeout(r, 25));
+	assert.deepEqual((await run()).hf.fixes, []);
 });
 
 test('public bus HF run supports draw: false and, when the pin names do not settle the driver, scores the one pickDrivers picks without asking', async () => {
@@ -231,6 +261,10 @@ test('public bus returns clear errors when PCB is not focused, args are invalid,
 	const badSpeed = await mock.eda.sys_MessageBus.rpcCallPublic(TOPIC_PUBLIC_RUN, { kind: 'hf', net: 'CLK', speed: 'fast', requestId: 'e-speed' }) as any;
 	assert.equal(badSpeed.ok, false);
 	assert.match(badSpeed.error, /Invalid "speed"/);
+
+	const badFixes = await mock.eda.sys_MessageBus.rpcCallPublic(TOPIC_PUBLIC_RUN, { kind: 'hf', net: 'CLK', fixes: 'yes', requestId: 'e-fixes' }) as any;
+	assert.equal(badFixes.ok, false);
+	assert.match(badFixes.error, /Invalid "fixes"/);
 
 	const unknownNet = await mock.eda.sys_MessageBus.rpcCallPublic(TOPIC_PUBLIC_RUN, { kind: 'hf', net: 'NO_SUCH_NET', requestId: 'e-unknown' }) as any;
 	assert.equal(unknownNet.ok, false);
