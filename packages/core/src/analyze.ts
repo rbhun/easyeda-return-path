@@ -35,6 +35,8 @@ export interface AnalyzeOptions {
   driverDecap: { good: number; warn: number };
   /** Parts that drive the net (designators); see guessDrivers. */
   drivers?: string[];
+  /** Driver designator → its supply pin (`U13.4`, `VDD`): overrides the guessed supply pin. */
+  supplyPins?: Record<string, string>;
   /** Extra return length round a gap, mm: below `ignore` the gap is not reported, below `warn` it is a warning. */
   slotDetour: { ignore: number; warn: number };
   /** Raster pitch of the return solve, mm. 3 mil. */

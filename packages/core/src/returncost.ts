@@ -11,7 +11,7 @@ import { buildChains } from './analyze.js';
 import type { Steps } from './budget.js';
 import { isGroundNet, returnPads } from './dc/rails.js';
 import { cellCentre, fillPaths, fillTrack, inGrid, supercover, type Grid } from './dc/raster.js';
-import { guessDrivers, isPassive } from './driver.js';
+import { driverEntry, guessDrivers, isPassive } from './driver.js';
 import { dist, distPointSeg, distToPaths, pointInPaths, Polyline } from './geom.js';
 import { sameNet } from './nets.js';
 import type { LayerCopper } from './refcopper.js';
@@ -805,8 +805,12 @@ export function* solveReturnCost(board: Board, signal: string, ref: Map<number, 
   const named = opt.drivers?.length ? opt.drivers : guessDrivers(board, signal).drivers;
   const driverSet = new Set(named);
   const onSignal = board.pads.filter((p) => p.net === signal && p.componentId && comps.get(p.componentId) && !isPassive(comps.get(p.componentId)!));
-  const driverPad = onSignal.find((p) => driverSet.has(comps.get(p.componentId!)!.designator)) ?? onSignal[0];
-  const driverComp = driverPad ? comps.get(driverPad.componentId!) : undefined;
+  // A named driver behind a series resistor drives the net at that resistor's pad, and its own
+  // ground pads start the return.
+  const behind = named.map((d) => driverEntry(board, d, signal)).find((e) => e?.through);
+  const direct = onSignal.find((p) => driverSet.has(comps.get(p.componentId!)!.designator));
+  const driverPad = direct ?? behind?.pad ?? onSignal[0];
+  const driverComp = direct ? comps.get(direct.componentId!) : behind ? behind.comp : driverPad ? comps.get(driverPad.componentId!) : undefined;
   const own = driverComp ? board.pads.filter((p) => p.componentId === driverComp.id) : [];
   // The return starts on the driver's ground pads, and only flows in the ground those pads are on.
   const startPads: Pad[] = [];

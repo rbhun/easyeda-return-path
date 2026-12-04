@@ -113,10 +113,33 @@ function ringArea(drill: number, platingMm: number): number {
  * allows, a pour neck (the bottleneck) the same way, and a via barrel whose plating cannot.
  */
 export function narrowWarnings(board: Board, g: Grid, net: DcNetResult, nets: string[], thickness: Map<number, number>, platingMm: number, normalised: boolean): string[] {
-  const out: string[] = [];
+  return narrowText(net.net, narrowFindings(board, g, net, nets, thickness, platingMm, normalised));
+}
+
+/** The warning lines for narrowFindings: at most four narrow tracks by name, then a count. */
+export function narrowText(netName: string, all: NarrowFinding[]): string[] {
+  const tracks = all.filter((f) => f.kind === 'narrow-track');
+  const out = tracks.slice(0, 4).map((f) => f.text);
+  if (tracks.length > 4) out.push(`${netName}: and ${tracks.length - 4} more tracks narrower than IPC-2221 allows for a 10°C rise.`);
+  return [...out, ...all.filter((f) => f.kind !== 'narrow-track').map((f) => f.text)];
+}
+
+/** One piece of copper that cannot carry its current at a 10°C rise (IPC-2221). */
+export interface NarrowFinding {
+  kind: 'narrow-track' | 'choke' | 'via';
+  net: string;
+  at: Pt;
+  text: string;
+  /** Needed over available (width or current): above 1 is too narrow. Absent on the summary line. */
+  ratio?: number;
+}
+
+/** The same as narrowWarnings, with the place and the kind of each. */
+export function narrowFindings(board: Board, g: Grid, net: DcNetResult, nets: string[], thickness: Map<number, number>, platingMm: number, normalised: boolean): NarrowFinding[] {
+  const out: NarrowFinding[] = [];
   const suffix = perAmp(normalised);
   const tracks = board.tracks.filter((t) => nets.includes(t.net));
-  const narrowTracks: { worse: number; text: string }[] = [];
+  const narrowTracks: { worse: number; text: string; at: Pt }[] = [];
   for (const track of tracks) {
     const field = net.layers.find((l) => l.layer === track.layer);
     const thick = thickness.get(track.layer);
@@ -127,14 +150,13 @@ export function narrowWarnings(board: Board, g: Grid, net: DcNetResult, nets: st
     const need = ipc2221WidthMm(current, thick, external);
     if (!(need > 0) || track.width >= need * SLACK) continue;
     narrowTracks.push({
+      at: { x: (track.a.x + track.b.x) / 2, y: (track.a.y + track.b.y) / 2 },
       worse: need / track.width,
       text: `${net.net}: ${track.width.toFixed(2)} mm track on ${layerName(board, track.layer)} carries ${current.toFixed(2)} A${suffix}, narrower than the ${need.toFixed(2)} mm IPC-2221 allows for a 10°C rise.`,
     });
   }
   narrowTracks.sort((a, b) => b.worse - a.worse);
-  const shown = narrowTracks.slice(0, 4).map((t) => t.text);
-  if (narrowTracks.length > 4) shown.push(`${net.net}: and ${narrowTracks.length - 4} more tracks narrower than IPC-2221 allows for a 10°C rise.`);
-  out.push(...shown);
+  for (const t of narrowTracks) out.push({ kind: 'narrow-track', net: net.net, at: t.at, text: t.text, ratio: t.worse });
 
   const peak = net.bottleneck;
   if (peak && !onTrack(tracks, peak.at, g.cell)) {
@@ -147,7 +169,7 @@ export function narrowWarnings(board: Board, g: Grid, net: DcNetResult, nets: st
         const external = externalLayer(board, peak.layer);
         const need = ipc2221WidthMm(cut.current, thick, external);
         if (cut.current >= MIN_A && need > 0 && cut.width < need * SLACK)
-          out.push(`${net.net}: choke at (${peak.at.x.toFixed(1)}, ${peak.at.y.toFixed(1)}) mm on ${layerName(board, peak.layer)} is ${cut.width.toFixed(2)} mm of copper carrying ${cut.current.toFixed(2)} A${suffix}; IPC-2221 allows that in ${need.toFixed(2)} mm for a 10°C rise.`);
+          out.push({ kind: 'choke', net: net.net, at: peak.at, ratio: need / cut.width, text: `${net.net}: choke at (${peak.at.x.toFixed(1)}, ${peak.at.y.toFixed(1)}) mm on ${layerName(board, peak.layer)} is ${cut.width.toFixed(2)} mm of copper carrying ${cut.current.toFixed(2)} A${suffix}; IPC-2221 allows that in ${need.toFixed(2)} mm for a 10°C rise.` });
       }
     }
   }
@@ -162,7 +184,7 @@ export function narrowWarnings(board: Board, g: Grid, net: DcNetResult, nets: st
     const allow = ipc2221CurrentA(ringArea(drill, platingMm), !through);
     // Plating thickness is assumed, so a via just over the chart is not called too narrow.
     if (allow > 0 && flow.current > allow * 1.25)
-      out.push(`${net.net}: via at (${flow.at.x.toFixed(1)}, ${flow.at.y.toFixed(1)}) mm carries ${flow.current.toFixed(2)} A${suffix} in a ${drill.toFixed(2)} mm drill; IPC-2221 allows ${allow.toFixed(2)} A for a 10°C rise.`);
+      out.push({ kind: 'via', net: net.net, at: flow.at, ratio: flow.current / allow, text: `${net.net}: via at (${flow.at.x.toFixed(1)}, ${flow.at.y.toFixed(1)}) mm carries ${flow.current.toFixed(2)} A${suffix} in a ${drill.toFixed(2)} mm drill; IPC-2221 allows ${allow.toFixed(2)} A for a 10°C rise.` });
   }
   return out;
 }

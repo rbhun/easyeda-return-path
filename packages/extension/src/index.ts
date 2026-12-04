@@ -3,10 +3,11 @@
  * `headerMenus[*].menuItems[*].registerFn` in extension.json.
  * API guide: https://prodocs.easyeda.com/en/api/guide/
  */
+import { breakdownOf, designFingerprint, driverEntry, isPassive, railVoltage, sameDesign, scoreRail, type DriveType, type EdgeClass } from '@returnpath/core';
 import { AnalysisAborted, analyzeNetSteps, assignChokes, buildDcSetup, checkReturn, classifySignal, findingsOf, pointsOf, CLOCK_KIND, dropCheck, formatHz, GENERIC, guessDrive, guessDrivers, guessEdge, guessRailGroup, hfApplicability, hfCandidates, netInfo, railInfo, reportLines, signalKindForProtocol, solveDcSteps, summariseSignal, traceStreamlines, uniqueNets, viewOf, withNet, withProps, worseEnd, DRAWN_STREAMS, FOCUS_STREAMS, focusInput, guessRails, padsOf, railLabel, railNetsOf, resolveDcInput, resolveNet, sameNet, type Board, type BoardInfo, type CheckView, type DcSetupInput, type Finding, type NetCheck, type NetInfo, type Pad, type SignalKind, type Tick } from '@returnpath/core';
 import extensionConfig from '../extension.json' with { type: 'json' };
 import { boardInfo } from './board-info';
-import { disposePublicBus, initPublicBus, type ParsedDcRequest, type ParsedHfRequest, type PublicDcResult, type PublicHfResult, type PublicRunExecutor } from './bus';
+import { disposePublicBus, initPublicBus, type HfRoles, type ParsedDcRequest, type ParsedHfRequest, type PublicDcResult, type PublicHfResult, type PublicRunExecutor, type Role, type RoleSource, type ScoredFinding } from './bus';
 import { carriesCurrent, drawDc } from './dc-overlay';
 import { addPinNames, readBoard, selectedNet, selectedNets, selectedPart, type SelectedPart } from './eda-board';
 import { clearOverlay, drawAnalysis, leftoverOverlay, overlayNet, overlayState, replaceCheckMarkers, toggleOverlay } from './overlay';
@@ -522,34 +523,63 @@ async function writeChecks(checks: NetCheck[]): Promise<void> {
 async function executeHfAnalysis(
 	board: Board,
 	net: string,
-	opts: { drivers: string[]; hz?: number; hzSource?: 'explicit' | 'config'; info: BoardInfo; draw: boolean; timeBudgetMs: number; rememberRun: boolean; returnGridMm?: number },
-): Promise<{ summary: string; lines: string[]; findings: Finding[]; hf: PublicHfResult; score: CheckView }> {
+	opts: {
+		drivers: string[];
+		/** Where the drivers came from; worked out from the board info when not given. */
+		driverSource?: { source: RoleSource; via: string };
+		hz?: number;
+		hzSource?: 'explicit' | 'config';
+		info: BoardInfo;
+		draw: boolean;
+		timeBudgetMs: number;
+		rememberRun: boolean;
+		returnGridMm?: number;
+		/** Roles passed with the request; they win over the board info and the guesses. */
+		input?: { receivers?: string[]; supplyPin?: string; edge?: EdgeClass; drive?: DriveType };
+	},
+): Promise<{ summary: string; lines: string[]; findings: ScoredFinding[]; hf: PublicHfResult; score: CheckView }> {
 	const title = t('Return path');
 	const known = netInfo(opts.info, net);
 	const { drivers } = opts;
+	const input = opts.input ?? {};
+	const design = designFingerprint(board);
+	const checkedAt = new Date().toISOString();
+	const role = <T>(fromRequest: T | undefined, fromInfo: T | undefined, guess: () => T, how: string): Role<T> =>
+		fromRequest !== undefined
+			? { value: fromRequest, source: 'input', via: 'request' }
+			: fromInfo !== undefined
+				? { value: fromInfo, source: 'input', via: 'boardInfo' }
+				: { value: guess(), source: 'guessed', via: how };
 	if (opts.rememberRun)
 		await remember({ kind: 'hf', net, drivers, hz: opts.hz });
 	const ownTracks = board.tracks.filter(tr => tr.net === net).length;
 	log(`${net}: ${ownTracks} track segments, ${board.vias.filter(v => v.net === net).length} vias, driver ${drivers.join(', ') || 'none'}`);
-	const edge = known?.edge ?? guessEdge(net);
-	const drive = known?.drive ?? guessDrive(board, net);
-	const solve = (ds: string[]) => runSteps(analyzeNetSteps(board, net, { drivers: ds, ...(opts.returnGridMm !== undefined ? { returnGridMm: opts.returnGridMm } : {}) }), { title, timeBudgetMs: opts.timeBudgetMs, percent: hfPercent() });
+	const edgeRole = role(input.edge, known?.edge, () => guessEdge(net), 'net name');
+	const driveRole = role(input.drive, known?.drive, () => guessDrive(board, net), 'net and pin names, pull-ups');
+	const edge = edgeRole.value;
+	const drive = driveRole.value;
+	const supplyPin = input.supplyPin ?? known?.supplyPin;
+	const supplyPins = supplyPin ? Object.fromEntries(drivers.map(d => [d, supplyPin])) : undefined;
+	const solve = (ds: string[]) => runSteps(analyzeNetSteps(board, net, { drivers: ds, ...(supplyPins ? { supplyPins } : {}), ...(opts.returnGridMm !== undefined ? { returnGridMm: opts.returnGridMm } : {}) }), { title, timeBudgetMs: opts.timeBudgetMs, percent: hfPercent() });
 	let analysis;
 	let checked: NetCheck;
 	if (drivers.length >= 2) {
 		const ends: { analysis: Awaited<ReturnType<typeof solve>>; check: NetCheck }[] = [];
 		for (const d of drivers) {
 			const an = await solve([d]);
-			ends.push({ analysis: an, check: checkReturn(board, an, { driver: d, edge, drive }) });
+			ends.push({ analysis: an, check: checkReturn(board, an, { driver: d, edge, drive, ...(supplyPin ? { supplyPin } : {}) }) });
 		}
 		checked = worseEnd(ends.map(e => e.check));
 		analysis = ends.reduce((a, b) => (a.check.score <= b.check.score ? a : b)).analysis;
 	}
 	else {
 		analysis = await solve(drivers);
-		checked = checkReturn(board, analysis, { driver: drivers[0], edge, drive });
+		checked = checkReturn(board, analysis, { driver: drivers[0], edge, drive, ...(supplyPin ? { supplyPin } : {}) });
 	}
-	const all = assignChokes(board, [...readChecks().filter(c => !sameNet(c.net, net)), checked]);
+	checked = { ...checked, checkedAt, design };
+	// Only checks of this design revision, on nets the board still has, stay in the board score.
+	const onBoard = boardNetSet(board);
+	const all = assignChokes(board, [...readChecks().filter(c => !sameNet(c.net, net) && sameDesign(c.design, design) && [...onBoard].some(n => sameNet(n, c.net))), checked]);
 	await writeChecks(all);
 	const mine = all.find(c => sameNet(c.net, net)) ?? checked;
 	const score = viewOf(all);
@@ -562,9 +592,9 @@ async function executeHfAnalysis(
 	const explicitHz = opts.hzSource === 'config' ? undefined : opts.hz;
 	const configHz = opts.hzSource === 'config' ? opts.hz : undefined;
 	const hz = explicitHz ?? known?.speedHz ?? configHz ?? kind.speeds[kind.dflt].hz;
-	const speedSource: 'explicit' | 'boardInfo' | 'config' | 'assumed' =
+	const speedSource: 'input' | 'boardInfo' | 'config' | 'assumed' =
 		explicitHz !== undefined
-			? 'explicit'
+			? 'input'
 			: known?.speedHz !== undefined
 				? 'boardInfo'
 				: configHz !== undefined
@@ -582,7 +612,25 @@ async function executeHfAnalysis(
 		assumed,
 		speedSource,
 	};
-	recordResult('signal', { ...signalData, chosen: speedSource === 'explicit', fromBoardInfo: speedSource === 'boardInfo' });
+	recordResult('signal', { ...signalData, chosen: speedSource === 'input', fromBoardInfo: speedSource === 'boardInfo' });
+	const loops = analysis.returnPath.drivers;
+	const supplyUsed = loops.find(l => l.supplyPin)?.supplyPin;
+	const supplyComp = supplyUsed && board.components.find(c => c.id === supplyUsed.componentId);
+	const supplyText = supplyUsed ? `${supplyComp?.designator ?? '?'}.${supplyUsed.number}${supplyUsed.pinName && supplyUsed.pinName !== supplyUsed.number ? ` (${supplyUsed.pinName})` : ''} on ${supplyUsed.net}` : null;
+	const driverGuess = opts.driverSource ?? (known?.driver && known.driver.parts.length === drivers.length && known.driver.parts.every(d => drivers.includes(d)) ? { source: 'input' as const, via: 'boardInfo' } : { source: 'guessed' as const, via: 'pin names' });
+	const guessedReceivers = () => uniqueNets(board.pads.filter(p => p.net && sameNet(p.net, net) && p.componentId).map(p => board.components.find(c => c.id === p.componentId)).filter((c): c is NonNullable<typeof c> => !!c && !isPassive(c) && !drivers.includes(c.designator)).map(c => c.designator));
+	const roles: HfRoles = {
+		driver: { value: drivers, ...driverGuess },
+		receivers: role(input.receivers, known?.receivers, guessedReceivers, 'other parts on the net'),
+		drive: driveRole,
+		edge: edgeRole,
+		supplyPin: supplyPin
+			? { value: supplyText ?? supplyPin, source: 'input', via: input.supplyPin ? 'request' : 'boardInfo' }
+			: { value: supplyText, source: 'guessed', via: 'rail names, supply pin names, ferrites to a rail; digital supply before analog' },
+		speedHz: { value: hz, source: speedSource === 'assumed' ? 'guessed' : 'input', via: speedSource === 'input' ? 'request' : speedSource === 'assumed' ? 'net name' : speedSource },
+	};
+	const breakdown = breakdownOf(mine);
+	const graded: ScoredFinding[] = breakdown.findings;
 	const noted = known && [
 		known.kind && t('kind ${1}', known.kind),
 		known.diffPartner && t('diff partner ${1}', known.diffPartner),
@@ -602,7 +650,7 @@ async function executeHfAnalysis(
 				: t('No return path drawn: the trace has no reference copper.')
 			: '',
 		drivers.length ? t('Driver: ${1}. Its other edge is drawn dashed ${2} from its ground pin through the decap to its supply pin.', drivers.join(', '), roleColour('hop').name) : t('Driver: not chosen, so only the pin at each end closes the loop.'),
-		...analysis.findings.map(f => `[${f.severity}] ${f.message}`),
+		...graded.map(f => `[${f.severity}${f.points ? ` -${f.points}` : ''}] ${f.message}${f.why ? ` (${f.why})` : ''}`),
 		...board.warnings.map(w => `warning: ${w}`),
 	].filter(Boolean);
 	lastDetail = detail;
@@ -617,11 +665,13 @@ async function executeHfAnalysis(
 	return {
 		summary: detail[0],
 		lines,
-		findings: analysis.findings,
+		findings: graded,
 		hf: {
 			net,
 			drivers,
 			signal: signalData,
+			roles,
+			run: { at: checkedAt, design },
 			stats: analysis.stats,
 			forwardLayers: drawn.forwardLayers,
 			returnLayers: drawn.returnLayers,
@@ -640,6 +690,9 @@ async function executeHfAnalysis(
 				lengthMm: mine.length,
 				deductions: pointsOf(mine),
 				findings: findingsOf(mine),
+				breakdown,
+				speedHz: hz,
+				speedSource,
 			},
 		},
 		score,
@@ -782,7 +835,7 @@ async function focusOn(sel: SelectedPart, ask: Ask, command: string): Promise<vo
 
 /** `focus`: the one part whose current alone is solved and drawn (the last run stays as it was). */
 async function dcFor(board: Board, input: DcSetupInput, focus?: string): Promise<void> {
-	const out = await executeDcAnalysis(board, input, { focus, draw: true, timeBudgetMs: DC_BUDGET_MS });
+	const out = await executeDcAnalysis(board, input, { focus, draw: true, timeBudgetMs: DC_BUDGET_MS, info: (await boardInfo()).info });
 	await report(t('DC return current'), out.lines);
 }
 
@@ -790,7 +843,7 @@ async function dcFor(board: Board, input: DcSetupInput, focus?: string): Promise
 async function executeDcAnalysis(
 	board: Board,
 	input: DcSetupInput,
-	opts: { focus?: string; draw: boolean; timeBudgetMs: number; requireLoads?: boolean },
+	opts: { focus?: string; draw: boolean; timeBudgetMs: number; requireLoads?: boolean; info?: BoardInfo; tolerances?: Record<string, { tolerance?: number; toleranceV?: number }> },
 ): Promise<{ summary: string; lines: string[]; dc: PublicDcResult }> {
 	const title = t('DC return current');
 	const { focus } = opts;
@@ -856,6 +909,22 @@ async function executeDcAnalysis(
 		markers: drawn.markers,
 		warnings: [...board.warnings, ...res.warnings],
 	};
+	const known = opts.info ? railInfo(opts.info, setup.rail) : undefined;
+	const railScore = scoreRail({
+		rail: setup.rail,
+		ground: setup.ground,
+		voltage: known?.voltage ?? railVoltage(setup.rail),
+		normalised: setup.normalised,
+		loads: setup.loads.map((l) => {
+			const given = opts.tolerances?.[l.designator] ?? known?.loads.find(k => k.part === l.designator);
+			return { designator: l.designator, currentA: l.current, ...(given?.tolerance !== undefined ? { tolerance: given.tolerance } : {}), ...(given?.toleranceV !== undefined ? { toleranceV: given.toleranceV } : {}) };
+		}),
+		supply: res.supply,
+		...(res.ret ? { ret: res.ret } : {}),
+		narrow: res.narrow,
+	});
+	dcData.railScore = railScore;
+	dcData.run = { at: new Date().toISOString(), design: designFingerprint(board) };
 	recordResult('dc', { input, ...dcData });
 	const vUnit = setup.normalised ? 'mV/A' : 'mV';
 	const jUnit = setup.normalised ? 'A/mm per A' : 'A/mm';
@@ -872,8 +941,13 @@ async function executeDcAnalysis(
 	const headLine = focus
 		? t('Focus on ${1}: only its own current on ${2} / ${3} from ${4} is solved and drawn. Rerun last draws every load again.', focus, rail, setup.ground, setup.source.designator)
 		: t('${1} / ${2}: source ${3}, loads ${4}.', rail, setup.ground, setup.source.designator, setup.loads.map(l => l.designator).join(', '));
+	const railLines = [
+		t('${1}: ${2}/100 ${3}.', setup.rail, String(railScore.score), railScore.status),
+		...railScore.findings.map(f => `[${f.severity}${f.points ? ` -${f.points}` : ''}] ${f.text}${f.why ? ` (${f.why})` : ''}`),
+	];
 	const lines = [
 		headLine,
+		...railLines,
 		setup.normalised ? (focus ? t('No current given for ${1}: values are per amp of its current.', focus) : t('No load currents given: 1 A total split equally; values are per amp.')) : '',
 		...netHeads.flatMap(n => [n.head, n.each]),
 		opts.draw
@@ -883,7 +957,7 @@ async function executeDcAnalysis(
 		...[...board.warnings, ...res.warnings].map(w => `warning: ${w}`),
 	].filter(Boolean);
 	recordResult('report', lines);
-	const summary = [headLine, ...netHeads.map(n => n.head)].join(' ');
+	const summary = [headLine, railLines[0], ...netHeads.map(n => n.head)].join(' ');
 	return { summary, lines, dc: dcData };
 }
 
@@ -1044,26 +1118,36 @@ const publicExecutor: PublicRunExecutor = {
 				.map(p => board.components.find(c => c.id === p.componentId)?.designator)
 				.filter((d): d is string => !!d),
 		);
+		// A driver may sit behind a series resistor or ferrite (a clock source through its damping resistor).
+		const drives = (d: string) => onNet.has(d) || !!driverEntry(board, d, net);
 		let drivers: string[];
+		let driverSource: { source: RoleSource; via: string };
 		if (req.drivers !== undefined) {
 			for (const d of req.drivers) {
-				if (!onNet.has(d))
-					throw new Error(`Driver "${d}" has no pad on net "${net}" (parts on net: ${[...onNet].join(', ') || 'none'}).`);
+				if (!drives(d))
+					throw new Error(`Driver "${d}" has no pad on net "${net}", directly or through a series resistor or ferrite (parts on net: ${[...onNet].join(', ') || 'none'}).`);
 			}
 			drivers = req.drivers;
+			driverSource = { source: 'input', via: 'request' };
 		}
 		else {
 			const given = netInfo(info, net)?.driver;
-			if (given && given.parts.every(d => onNet.has(d))) {
+			if (given && given.parts.every(drives)) {
 				drivers = given.parts;
+				driverSource = { source: 'input', via: 'boardInfo' };
 			}
 			else {
 				const guess = guessDrivers(board, net);
 				drivers = guess.confident ? guess.drivers : [];
+				driverSource = { source: 'guessed', via: guess.confident ? guess.candidates.filter(c => drivers.includes(c.designator)).map(c => c.why).join('; ') || 'pin names' : 'not sure from the pin names: no driver loop' };
+				if (given)
+					log(`${net}: board-info driver ${given.parts.join(', ')} has no pad on the net; guessing instead`, 'warn');
 			}
 		}
 		const out = await executeHfAnalysis(board, net, {
 			drivers,
+			driverSource,
+			input: { receivers: req.receivers, supplyPin: req.supplyPin, edge: req.edge, drive: req.drive },
 			hz: req.hz,
 			hzSource: req.hzSource,
 			info,
@@ -1153,6 +1237,8 @@ const publicExecutor: PublicRunExecutor = {
 			draw: req.draw,
 			timeBudgetMs: req.timeoutMs ?? DC_BUDGET_MS,
 			requireLoads: true,
+			info,
+			...(req.tolerances ? { tolerances: req.tolerances } : {}),
 		});
 		if (req.draw && !req.focus)
 			await remember({ kind: 'dc', input: dcInput });
@@ -1164,9 +1250,13 @@ const publicExecutor: PublicRunExecutor = {
 const rcpHost: RcpHost = {
 	executor: publicExecutor,
 	getLastRun: () => lastRun(),
-	getBoardScore: () => {
-		const checks = readChecks();
-		return checks.length ? viewOf(checks) : undefined;
+	getBoardScore: (nets?: string[]) => {
+		const all = readChecks();
+		const checks = nets ? all.filter(c => nets.some(n => sameNet(n, c.net))) : all;
+		// One design revision only: the newest one the given nets were solved on.
+		const newest = [...checks].sort((a, b) => (b.checkedAt ?? '').localeCompare(a.checkedAt ?? ''))[0];
+		const current = newest?.design ? checks.filter(c => sameDesign(c.design, newest.design)) : checks;
+		return current.length ? viewOf(current) : undefined;
 	},
 	onNetPropsChanged: async (changes) => {
 		const checks = readChecks();

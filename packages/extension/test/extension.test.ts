@@ -21,7 +21,21 @@ function demoBoard() {
 }
 
 const board = demoBoard();
-const expected = analyzeNet(board, 'CLK', { drivers: ['U1'] }).findings.map(f => `[${f.severity}] ${f.message}`);
+const solverFindings = analyzeNet(board, 'CLK', { drivers: ['U1'] }).findings;
+/** The finding lines of a run: one per solver finding, in order, each graded and carrying its points. */
+function checkFindingLines(message: string): string[] {
+	const lines = message.split('\n').filter(l => l.startsWith('['));
+	assert.equal(lines.length, solverFindings.length, 'one line per solver finding');
+	lines.forEach((line, i) => {
+		const m = /^\[(error|warning|info)(?: -(\d+))?\] (.*)$/.exec(line);
+		assert.ok(m, `graded line: ${line}`);
+		assert.ok(m[3].startsWith(solverFindings[i].message), `same finding, in the solver's order: ${line}`);
+		if (m[1] !== 'info') assert.ok(m[2] !== undefined || /same copper as an earlier finding/.test(line), `an error or warning costs points, or names the finding that does: ${line}`);
+		else assert.equal(m[2], undefined, `info costs nothing: ${line}`);
+		if (m[1] === 'error') assert.equal(solverFindings[i].severity, 'error', 'the grader does not raise a solver warning to an error here');
+	});
+	return lines;
+}
 const ext = await import('../src/index.ts');
 const { PALETTE } = await import('../src/style.ts');
 const COLORS = { band: PALETTE.white, gap: PALETTE.red, hop: PALETTE.white, signal: PALETTE.yellow, signalOther: PALETTE.green };
@@ -37,7 +51,7 @@ async function run(planeLayers: number[]) {
 test('menu action reads the board through the API and draws temporary markers', async () => {
 	const mock = await run([]);
 	assert.equal(mock.messages.length, 1);
-	assert.deepEqual(mock.messages[0].split('\n').filter(l => l.startsWith('[')), expected);
+	checkFindingLines(mock.messages[0]);
 	assert.match(mock.messages[0], /^Return paths: \d+\/100 — (Good|Fair|Needs work)\./);
 	assert.match(mock.messages[0], /^CLK: 10 finding\(s\)/m);
 	assert.match(mock.messages[0], /Current drawn where it flows, in the colour of the copper layer it flows in\. Forward \(the signal trace\): Top Layer yellow, Bottom Layer green, with a circle on each via it passes through\. Return: Inner1 blue, Inner2 blue; on the trace where it runs in the copper of another layer, beside it in a pour on the trace's own layer\. White lines ±h from the trace bound half the return current in the plane under it\. Dashed white: hop between layers or into a part .*red over the trace: it crosses a gap, or has less than half the reference copper it needs/);
@@ -361,7 +375,7 @@ test('without the wizard window the net and its speed are asked in two system di
 test('plane-layer copper takes its net from the mode-2 fill around it', async () => {
 	const inner2 = board.stackup.copper.find(l => l.name === 'Inner2')!.id;
 	const mock = await run([inner2]);
-	assert.deepEqual(mock.messages[0].split('\n').filter(l => l.startsWith('[')), expected);
+	checkFindingLines(mock.messages[0]);
 	assert.ok(!mock.messages[0].includes('warning:'), mock.messages[0]);
 });
 
@@ -381,7 +395,7 @@ test('net names in another letter case are the same net, as in EasyEDA: the sele
 	assert.deepEqual(mock.wizardPages.find(p => p.kind === 'nets')?.value, ['CLK'], 'the selected clk is the board net CLK');
 	assert.match(mock.messages[0], /^Return paths: \d+\/100 — (Good|Fair|Needs work)\./);
 	assert.match(mock.messages[0], /^CLK: 10 finding\(s\)/m);
-	assert.deepEqual(mock.messages[0].split('\n').filter(l => l.startsWith('[')), expected);
+	checkFindingLines(mock.messages[0]);
 	assert.match(mock.messages[0], /warning: Net hygiene: nets CLK and clk differ only in case; probably merged by EasyEDA, rename for clarity\./);
 	assert.match(mock.messages[0], /warning: Net hygiene: nets GND and gnd differ only in case; probably merged by EasyEDA, rename for clarity\./);
 });
@@ -426,7 +440,7 @@ test('panel: an HF run shows its result and driver there, and the driver legs fo
 	assert.match(done.result.lines[0], /^Return paths: \d+\/100 — (Good|Fair|Needs work)\./, 'the score leads the result');
 	assert.ok(done.result.score && done.result.score.header === done.result.lines[0], 'the score card uses that same first line');
 	assert.ok(done.result.lines.includes('Driver: U1. Its other edge is drawn dashed white from its ground pin through the decap to its supply pin.'), done.result.lines.join('\n'));
-	assert.ok(done.result.lines.some((l: string) => /^\[ok\] U1 \(driver\): .* decap C1 into U1 pad 3 \(3V3\)/.test(l)));
+	assert.ok(done.result.lines.some((l: string) => /^\[info\] U1 \(driver\): .* decap C1 into U1 pad 3 \(3V3\)/.test(l)));
 	assert.equal(done.lastRun, 'HF check: CLK at 16 MHz, driver U1');
 	assert.deepEqual(done.roles.map((r: { role: string }) => r.role), ['forwardTop', 'forwardOther', 'returnTop', 'returnOther', 'returnInner', 'hop', 'gap', 'half', 'band', 'checkNote', 'checkFlag', 'checkError', 'checkMark'], 'every HF role in the panel');
 	assert.equal(done.roles.find((r: { role: string }) => r.role === 'half').visible, true, 'the 50% band is shown');

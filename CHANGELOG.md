@@ -2,6 +2,21 @@
 
 Every change raises the patch number (`0.1.x`) and adds an entry here, newest first. The major and minor numbers change only when the owner declares a milestone; that entry's heading then ends with `- Milestone: <name>`. One version covers the whole repository: `packages/extension/extension.json` and every workspace `package.json` carry it, and the `.eext` file name includes it. `npm run check:version` checks this, and CI checks on pull requests that only the patch number went up (unless a milestone is declared).
 
+## [0.1.124] - 2026-12-04
+
+Scores a review can decide on: every finding moves the score, results are per run, DC rails are scored, and roles and speeds passed in are used and reported as input.
+
+- **Every finding is scored.** One grader maps each solver finding onto the score term on the same copper (loop → excursion, via → hop, driver → closure) and takes its severity; a finding with no term gets its own (error 0.5, warning 0.1, info 0, times the edge weight). Findings report `severity` (`error | warning | info`), `solverSeverity`, `term`, `points` and `why` when they cost nothing. A finding on the same copper as an earlier one says so instead of appearing free.
+- **Via leads:** a via whose walk to the nearest return via encloses 9h² or more is at least a warning, so the solver's `Detour over 9h²` errors at such vias now deduct points (they scored 100 before). Two vias that both qualify can now score the same, where the farther one used to score lower.
+- **Breakdown:** `hf.scoring.breakdown` lists start (100), edge, drive, weight, penalty, every deduction with its points and findings, what is not scored and why, and the score; `hf.scoring.speedHz` / `speedSource` state the speed used. A solver error the scorer cannot place is listed as not scored.
+- **Documented:** the formula, coefficients, edge weights and the Good (≥ 90) / Fair (≥ 70) / Needs work cut-offs are in the README under *Scores* and in `mcp.rcp.info` as `scoring`.
+- **No stale results:** each result has `run = { at, design }`, `design` being the board fingerprint (net, track, via, pad and pour counts and a hash). Stored checks from another design, or of nets no longer on the board, are dropped; a batch's `boardScore` covers only that run's nets.
+- **DC rail score:** `dc.railScore` with a breakdown. Per load, IR drop against its tolerance (`tolerances` in the request, or the new `tolerance` column of BoardInfo load rows: `5%`, `0.05`, `150mV`): up to half is ok, up to all a warning, beyond an error; no tolerance or no currents is unknown. Unconnected loads are errors, each IPC-2221 neck a warning.
+- **Roles:** `hf.roles` gives `driver`, `receivers`, `drive`, `edge`, `supplyPin` and `speedHz`, each with `source: "input" | "guessed"`; the score uses them. They can be passed per call or per net, or in BoardInfo (new `supply_pin` column). Better guesses: a driver behind a series R, FB or L (U13 through R44); a supply pin through a ferrite to the rail; a digital supply pin before an analog one (VDD before VDDA); SPI, UART, I²S and clock nets, and pins named SDO/MISO/MOSI/SCK/TXD, stay push-pull even with a pull-up.
+- **Batch per-net objects:** `mcp.rcp.startAnalysis` `nets` takes `{ net, speedHz, driver, receivers, supplyPin, edge, drive }` entries.
+- **Speed input:** a speed passed in reports `speedSource: "input"` (also in `mcp.rcp.checkNet`, which now takes `speed` / `speedHz`); guessed speeds stay `assumed`.
+- Tests: `packages/core/test/scoring.test.ts`, `roles.test.ts`, `railscore.test.ts`, and `packages/extension/test/review-run.test.ts` (roles and speed echoed as input, every error and warning deducting, a renamed net dropped from stored results and the board score, a rail score with a breakdown, `mcp.rcp.info` scoring).
+
 ## [0.1.123] - 2026-11-30
 
 Tests only; the extension's behaviour is unchanged from 0.1.122.

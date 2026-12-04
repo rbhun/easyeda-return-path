@@ -5,11 +5,12 @@ import {
   netInfo,
   netKey,
   signalKindForProtocol,
+  SCORING_RULES,
   type SignalKind,
 } from '@returnpath/core';
 import extensionConfig from '../../extension.json' with { type: 'json' };
 import { checkNetGeometry, summarizeFindings } from './checker.js';
-import { getEffectiveCheckRules, getRcpConfig, readCurrentProjectConfig, setRcpConfig } from './config.js';
+import { getEffectiveCheckRules, getRcpConfig, parseSpeedHzInput, readCurrentProjectConfig, setRcpConfig } from './config.js';
 import {
   clearBoardCache,
   probeCopper,
@@ -171,6 +172,7 @@ async function handleInfo(): Promise<InfoReplyData> {
     unit: 'mm',
     defaultRules: { ...DEFAULT_CHECK_RULES, skipNets: [...DEFAULT_CHECK_RULES.skipNets] },
     topics: [...RCP_TOPICS],
+    scoring: SCORING_RULES,
   };
 }
 
@@ -229,9 +231,11 @@ async function handleCheckNet(message: unknown): Promise<CheckNetReplyData> {
     (known?.kind === 'clock' && !recognised ? CLOCK_KIND : recognised) ??
     GENERIC;
   const configSpeedHz = stored.hf.speedHz;
-  const speedHz = known?.speedHz ?? configSpeedHz ?? kind.speeds[kind.dflt].hz;
-  const speedSource: 'boardInfo' | 'config' | 'assumed' =
-    known?.speedHz !== undefined ? 'boardInfo' : configSpeedHz !== undefined ? 'config' : 'assumed';
+  const inputSpeedHz =
+    req.speedHz !== undefined ? parseSpeedHzInput(req.speedHz, 'speedHz') : req.speed !== undefined ? parseSpeedHzInput(req.speed, 'speed') : undefined;
+  const speedHz = inputSpeedHz ?? known?.speedHz ?? configSpeedHz ?? kind.speeds[kind.dflt].hz;
+  const speedSource: 'input' | 'boardInfo' | 'config' | 'assumed' =
+    inputSpeedHz !== undefined ? 'input' : known?.speedHz !== undefined ? 'boardInfo' : configSpeedHz !== undefined ? 'config' : 'assumed';
 
   const payload: CheckNetReplyData = {
     net: res.net,

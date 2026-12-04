@@ -13,12 +13,15 @@
  *      directly to the reply object (and also posts to `replyTopic` if one was explicitly set).
  * - Request payload (object or JSON string):
  *   - Common: `{ kind: 'hf' | 'dc', requestId?, replyTopic?, draw?: boolean, timeoutMs?: number }`
- *   - HF:     `{ kind: 'hf', net, speed?: number | string, speedHz?: number, drivers?: string | string[], source?: string }`
- *   - DC:     `{ kind: 'dc', rail (or net), railNets?: string[], ground?, source?, loads?: string[], currents?: Record<string, number | string> | string, focus?: string }`
+ *   - HF:     `{ kind: 'hf', net, speed?: number | string, speedHz?: number, drivers? (or driver): string | string[], source?: string,
+ *               receivers?: string[], supplyPin?: string, edge?: 'fast' | 'normal' | 'slow', drive?: 'push-pull' | 'open-drain' }`
+ *             Roles given here (or in BoardInfo) win over the guesses; the reply tags each role `source: 'input' | 'guessed'`.
+ *   - DC:     `{ kind: 'dc', rail (or net), railNets?: string[], ground?, source?, loads?: string[], currents?: Record<string, number | string> | string,
+ *               tolerances?: Record<string, number | string>, focus?: string }`
  * - Reply payload:
  *   `{ requestId?, ok, version, kind?, durationMs, summary?, lines?, findings?, hf?, dc?, logPath?, resultsPath?, error? }`
  */
-import { AnalysisAborted, parseCurrents, parseHz, type AnalysisStats, type Finding, type Pt } from '@returnpath/core';
+import { AnalysisAborted, parseCurrents, parseHz, parseTolerance, type AnalysisStats, type DesignFingerprint, type GradedFinding, type Pt, type RailScore, type ScoreBreakdown } from '@returnpath/core';
 import extensionConfig from '../extension.json' with { type: 'json' };
 import { isPanelBusy, setPanelBusy } from './panel';
 import { beginRun, checkpoint, endRun, failRun, isRunning, log, logFilePath, recordResult, TimedOut, withTimeout } from './runner';
@@ -43,7 +46,15 @@ export interface PublicRunRequest {
 	/** Internal provenance marker when speedHz comes from fallback config rather than an explicit per-call override. */
 	speedSource?: 'explicit' | 'config';
 	drivers?: string | string[];
+	/** Alias of `drivers`. */
+	driver?: string | string[];
 	source?: string;
+	receivers?: string[];
+	supplyPin?: string;
+	edge?: 'fast' | 'normal' | 'slow';
+	drive?: 'push-pull' | 'open-drain';
+	/** Per-load supply tolerance for the rail score: { U2: '5%' } or { U2: 0.05 } or { U2: '150mV' }. */
+	tolerances?: Record<string, number | string>;
 	rail?: string;
 	railNets?: string[];
 	ground?: string;
@@ -66,8 +77,13 @@ export interface PublicHfResult {
 		transmissionLine: boolean;
 		/** True when speed was assumed from the net name rather than given explicitly, in BoardInfo, or in config. */
 		assumed?: boolean;
-		speedSource?: 'explicit' | 'boardInfo' | 'config' | 'assumed';
+		/** `input`: passed with the request; `boardInfo`: from the project's board info; `config`: the stored default; `assumed`: from the net name. */
+		speedSource?: 'input' | 'boardInfo' | 'config' | 'assumed';
 	};
+	/** The roles the score was computed with, and where each came from. */
+	roles?: HfRoles;
+	/** When this result was computed and on which design revision. */
+	run?: RunStamp;
 	stats: AnalysisStats;
 	forwardLayers: string[];
 	returnLayers: string[];
@@ -86,8 +102,40 @@ export interface PublicHfResult {
 		lengthMm: number;
 		deductions: { points: number; text: string; fix: string; at: Pt }[];
 		findings: { type: string; at: Pt; value: string; grade: string; text: string }[];
+		/** Start value, every term with its points and the findings it scores, and the final score. */
+		breakdown?: ScoreBreakdown;
+		/** The speed the score was computed for, Hz, and its source. */
+		speedHz?: number;
+		speedSource?: 'input' | 'boardInfo' | 'config' | 'assumed';
 	};
 }
+
+export type RoleSource = 'input' | 'guessed';
+
+export interface Role<T> {
+	value: T;
+	source: RoleSource;
+	/** For an input role: whether it came with the request or from BoardInfo. For a guess: how. */
+	via?: string;
+}
+
+export interface HfRoles {
+	driver: Role<string[]>;
+	receivers: Role<string[]>;
+	drive: Role<'push-pull' | 'open-drain'>;
+	edge: Role<'fast' | 'normal' | 'slow'>;
+	/** The driver's supply pin as used, e.g. `U13.4 (VDD) on $2N161`; null when none was found. */
+	supplyPin: Role<string | null>;
+	speedHz: Role<number>;
+}
+
+export interface RunStamp {
+	at: string;
+	design: DesignFingerprint;
+}
+
+/** A solver finding as scored: severity from the term that scores it, and the points it cost. */
+export type ScoredFinding = GradedFinding & { points?: number };
 
 export interface PublicDcResult {
 	rail: string;
@@ -113,6 +161,9 @@ export interface PublicDcResult {
 	streamlines: { supply: number; ret: number };
 	markers: number;
 	warnings: string[];
+	/** Score of the rail with its breakdown, by the same rules as a net. */
+	railScore?: RailScore;
+	run?: RunStamp;
 }
 
 export interface PublicRunResult {
@@ -123,7 +174,7 @@ export interface PublicRunResult {
 	durationMs: number;
 	summary?: string;
 	lines?: string[];
-	findings?: Finding[];
+	findings?: ScoredFinding[];
 	hf?: PublicHfResult;
 	dc?: PublicDcResult;
 	logPath?: string;
@@ -136,6 +187,10 @@ export interface ParsedHfRequest {
 	hz?: number;
 	hzSource?: 'explicit' | 'config';
 	drivers?: string[];
+	receivers?: string[];
+	supplyPin?: string;
+	edge?: 'fast' | 'normal' | 'slow';
+	drive?: 'push-pull' | 'open-drain';
 	draw: boolean;
 	timeoutMs?: number;
 }
@@ -147,13 +202,14 @@ export interface ParsedDcRequest {
 	source?: string;
 	loads?: string[];
 	currents?: Record<string, number>;
+	tolerances?: Record<string, { tolerance?: number; toleranceV?: number }>;
 	focus?: string;
 	draw: boolean;
 	timeoutMs?: number;
 }
 
 export interface PublicRunExecutor {
-	runHf: (req: ParsedHfRequest) => Promise<{ summary: string; lines: string[]; findings: Finding[]; hf: PublicHfResult }>;
+	runHf: (req: ParsedHfRequest) => Promise<{ summary: string; lines: string[]; findings: ScoredFinding[]; hf: PublicHfResult }>;
 	runDc: (req: ParsedDcRequest) => Promise<{ summary: string; lines: string[]; dc: PublicDcResult }>;
 }
 
@@ -400,6 +456,8 @@ function parseSpeedHz(obj: Record<string, unknown>): number | undefined {
 }
 
 function parseDrivers(obj: Record<string, unknown>): string[] | undefined {
+	if (obj.drivers === undefined && obj.driver !== undefined)
+		obj = { ...obj, drivers: obj.driver };
 	if (obj.drivers !== undefined) {
 		if (typeof obj.drivers === 'string') {
 			const s = obj.drivers.trim();
@@ -448,6 +506,21 @@ function parseDcCurrents(value: unknown): Record<string, number> | undefined {
 	return Object.keys(out).length ? out : undefined;
 }
 
+function parseDcTolerances(value: unknown): Record<string, { tolerance?: number; toleranceV?: number }> | undefined {
+	if (value === undefined)
+		return undefined;
+	if (!value || typeof value !== 'object' || Array.isArray(value))
+		throw new Error('Invalid "tolerances": expected an object map like { "U2": "5%" } or { "U2": 0.05 } or { "U2": "150mV" }.');
+	const out: Record<string, { tolerance?: number; toleranceV?: number }> = {};
+	for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+		const t = typeof v === 'number' || typeof v === 'string' ? parseTolerance(v) : undefined;
+		if (!t)
+			throw new Error(`Invalid tolerance for "${k}": use 5%, 0.05 or 150mV.`);
+		out[k.trim()] = t;
+	}
+	return Object.keys(out).length ? out : undefined;
+}
+
 function parseTimeoutMs(value: unknown): number | undefined {
 	if (value === undefined)
 		return undefined;
@@ -483,6 +556,16 @@ function parsePayload(raw: unknown): { kind: 'hf'; req: ParsedHfRequest } | { ki
 			throw new Error('Missing required "net" for HF analysis.');
 		const hz = parseSpeedHz(obj);
 		const hzSource = hz !== undefined ? (obj.speedSource === 'config' ? 'config' : 'explicit') : undefined;
+		const edge = obj.edge === undefined ? undefined : String(obj.edge).trim().toLowerCase();
+		if (edge !== undefined && edge !== 'fast' && edge !== 'normal' && edge !== 'slow')
+			throw new Error('Invalid "edge": expected "fast", "normal" or "slow".');
+		const drive = obj.drive === undefined ? undefined : String(obj.drive).trim().toLowerCase().replace(/[\s_]+/g, '-');
+		if (drive !== undefined && drive !== 'push-pull' && drive !== 'open-drain')
+			throw new Error('Invalid "drive": expected "push-pull" or "open-drain".');
+		const supplyPin = obj.supplyPin === undefined ? undefined : nonEmptyString(obj.supplyPin);
+		if (obj.supplyPin !== undefined && !supplyPin)
+			throw new Error('Invalid "supplyPin": expected a pin like "U13.4", "U13:VDD" or "VDD".');
+		const receivers = typeof obj.receivers === 'string' ? obj.receivers.split(/[;,\s]+/).filter(Boolean) : parseStringList(obj.receivers, 'receivers');
 		return {
 			kind: 'hf',
 			req: {
@@ -490,6 +573,10 @@ function parsePayload(raw: unknown): { kind: 'hf'; req: ParsedHfRequest } | { ki
 				hz,
 				hzSource,
 				drivers: parseDrivers(obj),
+				...(receivers ? { receivers } : {}),
+				...(supplyPin ? { supplyPin } : {}),
+				...(edge ? { edge } : {}),
+				...(drive ? { drive } : {}),
 				draw,
 				timeoutMs,
 			},
@@ -508,12 +595,13 @@ function parsePayload(raw: unknown): { kind: 'hf'; req: ParsedHfRequest } | { ki
 		throw new Error('Invalid "source": expected a non-empty component designator string.');
 	const loads = parseStringList(obj.loads, 'loads');
 	const currents = parseDcCurrents(obj.currents);
+	const tolerances = parseDcTolerances(obj.tolerances);
 	const focus = obj.focus === undefined ? undefined : nonEmptyString(obj.focus);
 	if (obj.focus !== undefined && !focus)
 		throw new Error('Invalid "focus": expected a non-empty component designator string.');
 	return {
 		kind: 'dc',
-		req: { rail, railNets, ground, source, loads, currents, focus, draw, timeoutMs },
+		req: { rail, railNets, ground, source, loads, currents, ...(tolerances ? { tolerances } : {}), focus, draw, timeoutMs },
 	};
 }
 

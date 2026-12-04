@@ -535,6 +535,7 @@ test('mcp.rcp.startAnalysis truncates oversized analysis replies cleanly below t
         findings: Array.from({ length: 2500 }, (_, i) => ({
           kind: 'gap' as const,
           severity: 'error' as const,
+          solverSeverity: 'error' as const,
           message: `Gap ${i} ${'m'.repeat(120)}`,
           at: { x: i, y: i },
           layer: 1,

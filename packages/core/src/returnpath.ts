@@ -68,6 +68,8 @@ export interface ReturnPath {
 export interface DriverOptions {
   /** Designators of the parts that drive the net; none means only the per-end pins are drawn. */
   drivers?: string[];
+  /** Driver designator → its supply pin (`U13.4`, `VDD`): overrides the guessed supply pin. */
+  supplyPins?: Record<string, string>;
   /** Driver pin → decap → driver pin path length, mm. */
   driverDecap: { good: number; warn: number };
   /** Widest trace-edge-to-pour gap a coplanar return is drawn across, mm. */
@@ -228,7 +230,7 @@ export function* buildReturnPath(board: Board, net: string, chains: ChainResult[
       findings.push({ severity: 'ok', kind: 'driver-loop', message: `${d} (driver): supply loop unknown`, at: chains[0]?.chain.pts[0] ?? { x: 0, y: 0 } });
       continue;
     }
-    const loop = driverLoop(board, d, net, refNet);
+    const loop = driverLoop(board, d, net, refNet, opts.supplyPins?.[d]);
     if (!loop?.refPin) continue;
     drivers.push(loop);
     const toGround = isGroundNet(refNet);

@@ -8,7 +8,7 @@ import { runAsync, runSync, type RunOptions, type Steps } from '../budget.js';
 import { buildReferenceCopperSteps, type LayerCopper } from '../refcopper.js';
 import { EdgeGrid } from '../spatial.js';
 import { MULTI_LAYER, type Board, type Pad, type Pt } from '../types.js';
-import { narrowWarnings } from './ampacity.js';
+import { narrowFindings, narrowText, type NarrowFinding } from './ampacity.js';
 import { cellCentre, cellOf, inGrid, padCells, rasterNet, type Grid } from './raster.js';
 import type { DcBridge, DcSetup } from './rails.js';
 
@@ -116,6 +116,8 @@ export interface DcResult {
   supply: DcNetResult;
   ret?: DcNetResult;
   warnings: string[];
+  /** The IPC-2221 findings behind the narrow-copper warnings, with their places. */
+  narrow: NarrowFinding[];
   /** Copper thickness used per layer id, mm. */
   thickness: Map<number, number>;
 }
@@ -190,14 +192,17 @@ export function* solveDcSteps(board: Board, setup: DcSetup, options: Partial<DcO
   };
   const supply = yield* solveNet(setup.railNets ?? [setup.rail], 'supply');
   const ret = setup.source.groundPads.length ? yield* solveNet([setup.ground], 'return') : undefined;
+  const narrow: NarrowFinding[] = [];
   for (const r of [supply, ret]) {
     if (!r) continue;
     for (const u of r.unconnected) warnings.push(`${u} has no copper path to ${setup.source.designator} on ${r.net}; left out.`);
     if (r.residual > 1e-6) warnings.push(`${r.net}: solver stopped at relative residual ${r.residual.toExponential(1)} after ${r.iterations} iterations.`);
     const nets = r.role === 'supply' ? (setup.railNets ?? [setup.rail]) : [setup.ground];
-    warnings.push(...narrowWarnings(board, grid, r, nets, thickness, opts.platingMm, setup.normalised));
+    const found = narrowFindings(board, grid, r, nets, thickness, opts.platingMm, setup.normalised);
+    warnings.push(...narrowText(r.net, found));
+    narrow.push(...found);
   }
-  return { setup, grid, supply, ret, warnings, thickness };
+  return { setup, grid, supply, ret, warnings, narrow, thickness };
 }
 
 function* solveNetField(

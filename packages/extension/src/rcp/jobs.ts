@@ -188,6 +188,87 @@ function wasCancelled(job: JobRecord, res: PublicRunResult): boolean {
   return job.cancelRequested || /\bcancell?ed\b/i.test(res.error ?? '');
 }
 
+/** One net of an HF request, with the roles and speed given for it. Absent fields fall back to the call, then BoardInfo, then guesses. */
+export interface HfNetSpec {
+  net: string;
+  speedHz?: number;
+  drivers?: string[];
+  receivers?: string[];
+  supplyPin?: string;
+  edge?: 'fast' | 'normal' | 'slow';
+  drive?: 'push-pull' | 'open-drain';
+}
+
+const NET_SPEC_KEYS = new Set(['net', 'speed', 'speedHz', 'driver', 'drivers', 'source', 'receivers', 'supplyPin', 'edge', 'drive']);
+
+/** Reads `nets` entries: a net name, or { net, speedHz | speed, driver(s), receivers, supplyPin, edge, drive }. */
+export function parseNetSpecs(value: unknown, field = 'nets'): HfNetSpec[] {
+  if (!Array.isArray(value)) throw new Error(`Invalid "${field}": expected an array of net names or { net, speedHz, driver, receivers, supplyPin } objects.`);
+  return value.map((item, i) => {
+    if (typeof item === 'string') {
+      const net = nonEmptyString(item);
+      if (!net) throw new Error(`Invalid "${field}[${i}]": empty net name.`);
+      return { net };
+    }
+    if (!item || typeof item !== 'object' || Array.isArray(item)) throw new Error(`Invalid "${field}[${i}]": expected a net name or an object with "net".`);
+    const o = item as Record<string, unknown>;
+    const net = nonEmptyString(o.net);
+    if (!net) throw new Error(`Invalid "${field}[${i}]": missing "net".`);
+    const unknown = Object.keys(o).filter((k) => !NET_SPEC_KEYS.has(k));
+    if (unknown.length) throw new Error(`Invalid "${field}[${i}]": unknown field(s) ${unknown.map((k) => `"${k}"`).join(', ')}; expected net, speedHz, speed, driver, receivers, supplyPin, edge, drive.`);
+    return { net, ...parseRoleFields(o, `${field}[${i}].`) };
+  });
+}
+
+/** Speed and role fields of a request or of one net in it. */
+function parseRoleFields(o: Record<string, unknown>, prefix = ''): Omit<HfNetSpec, 'net'> {
+  const out: Omit<HfNetSpec, 'net'> = {};
+  if (o.speedHz !== undefined) out.speedHz = parseSpeedHzInput(o.speedHz, `${prefix}speedHz`);
+  else if (o.speed !== undefined) out.speedHz = parseSpeedHzInput(o.speed, `${prefix}speed`);
+  const drivers = parseDrivers(o.drivers === undefined && o.driver !== undefined ? { ...o, drivers: o.driver } : o);
+  if (drivers !== undefined) out.drivers = drivers;
+  if (o.receivers !== undefined) out.receivers = typeof o.receivers === 'string' ? o.receivers.split(/[;,\s]+/).filter(Boolean) : parseStringList(o.receivers, `${prefix}receivers`);
+  if (o.supplyPin !== undefined) {
+    const p = nonEmptyString(o.supplyPin);
+    if (!p) throw new Error(`Invalid "${prefix}supplyPin": expected a pin like "U13.4", "U13:VDD" or "VDD".`);
+    out.supplyPin = p;
+  }
+  if (o.edge !== undefined) {
+    const e = String(o.edge).trim().toLowerCase();
+    if (e !== 'fast' && e !== 'normal' && e !== 'slow') throw new Error(`Invalid "${prefix}edge": expected "fast", "normal" or "slow".`);
+    out.edge = e;
+  }
+  if (o.drive !== undefined) {
+    const d = String(o.drive).trim().toLowerCase().replace(/[\s_]+/g, '-');
+    if (d !== 'push-pull' && d !== 'open-drain') throw new Error(`Invalid "${prefix}drive": expected "push-pull" or "open-drain".`);
+    out.drive = d;
+  }
+  return out;
+}
+
+/** The bus request for one net: its own values, else the call's, else the stored config speed when BoardInfo has none. */
+function hfRequestFor(spec: HfNetSpec, call: Omit<HfNetSpec, 'net'>, opts: { configSpeedHz?: number; boardInfo: BoardInfo; draw: boolean; timeoutMs: number; requestId?: string }): PublicRunRequest {
+  const v = { ...call, ...Object.fromEntries(Object.entries(spec).filter(([, x]) => x !== undefined)) } as HfNetSpec;
+  const hasBoardInfoSpeed = netInfo(opts.boardInfo, spec.net)?.speedHz !== undefined;
+  return {
+    kind: 'hf',
+    net: spec.net,
+    ...(v.speedHz !== undefined
+      ? { speedHz: v.speedHz }
+      : !hasBoardInfoSpeed && opts.configSpeedHz !== undefined
+        ? { speedHz: opts.configSpeedHz, speedSource: 'config' as const }
+        : {}),
+    ...(v.drivers !== undefined ? { drivers: v.drivers } : {}),
+    ...(v.receivers !== undefined ? { receivers: v.receivers } : {}),
+    ...(v.supplyPin !== undefined ? { supplyPin: v.supplyPin } : {}),
+    ...(v.edge !== undefined ? { edge: v.edge } : {}),
+    ...(v.drive !== undefined ? { drive: v.drive } : {}),
+    draw: opts.draw,
+    timeoutMs: opts.timeoutMs,
+    ...(opts.requestId ? { requestId: opts.requestId } : {}),
+  };
+}
+
 async function runSingleHfJob(
   job: JobRecord,
   host: RcpHost,
@@ -200,7 +281,7 @@ async function runSingleHfJob(
       finishJob(job, wasCancelled(job, res) ? 'cancelled' : 'failed');
       return;
     }
-    const boardScore = host.getBoardScore?.();
+    const boardScore = host.getBoardScore?.([res.hf.net]);
     const result: HfSingleAnalysisResult = {
       batch: false,
       summary: res.summary ?? `${res.hf.net}: ${(res.findings ?? []).length} finding(s).`,
@@ -224,43 +305,30 @@ async function runBatchHfJob(
   job: JobRecord,
   host: RcpHost,
   opts: {
-    nets: string[];
-    explicitSpeedHz?: number;
+    specs: HfNetSpec[];
+    call: Omit<HfNetSpec, 'net'>;
     configSpeedHz?: number;
     boardInfo: BoardInfo;
-    drivers?: string[];
     draw: boolean;
     timeoutMs: number;
   },
 ): Promise<void> {
+  const nets = opts.specs.map((x) => x.net);
   const items: HfBatchNetItem[] = [];
   let succeeded = 0;
   let failed = 0;
   let cancelled = false;
 
   try {
-    for (let i = 0; i < opts.nets.length; i++) {
+    for (let i = 0; i < nets.length; i++) {
       if (job.cancelRequested) {
         cancelled = true;
         break;
       }
-      const net = opts.nets[i];
-      job.progress = { completed: i, total: opts.nets.length, currentNet: net };
-      const hasBoardInfoSpeed = netInfo(opts.boardInfo, net)?.speedHz !== undefined;
-      const useConfigSpeed = opts.explicitSpeedHz === undefined && !hasBoardInfoSpeed && opts.configSpeedHz !== undefined;
+      const net = nets[i];
+      job.progress = { completed: i, total: nets.length, currentNet: net };
       const res = await handlePublicRunRequest(
-        {
-          kind: 'hf',
-          net,
-          ...(opts.explicitSpeedHz !== undefined
-            ? { speedHz: opts.explicitSpeedHz }
-            : useConfigSpeed
-              ? { speedHz: opts.configSpeedHz, speedSource: 'config' as const }
-              : {}),
-          ...(opts.drivers !== undefined ? { drivers: opts.drivers } : {}),
-          draw: opts.draw && i === opts.nets.length - 1,
-          timeoutMs: opts.timeoutMs,
-        },
+        hfRequestFor(opts.specs[i], opts.call, { configSpeedHz: opts.configSpeedHz, boardInfo: opts.boardInfo, draw: opts.draw && i === nets.length - 1, timeoutMs: opts.timeoutMs }),
         host.executor,
       );
 
@@ -295,17 +363,18 @@ async function runBatchHfJob(
           error: res.error ?? 'HF analysis failed.',
         });
       }
-      job.progress = { completed: i + 1, total: opts.nets.length };
+      job.progress = { completed: i + 1, total: nets.length };
     }
 
-    const boardScore = host.getBoardScore?.();
+    // The board score of this run: the nets it checked, nothing from earlier runs.
+    const boardScore = host.getBoardScore?.(items.filter((x) => x.ok).map((x) => x.net));
     const summary = cancelled
-      ? `Cancelled after ${items.length}/${opts.nets.length} net(s) (${succeeded} ok, ${failed} failed).`
-      : `Checked ${opts.nets.length} net(s): ${succeeded} completed, ${failed} failed.${boardScore ? ` ${boardScore.header}` : ''}`;
+      ? `Cancelled after ${items.length}/${nets.length} net(s) (${succeeded} ok, ${failed} failed).`
+      : `Checked ${nets.length} net(s): ${succeeded} completed, ${failed} failed.${boardScore ? ` ${boardScore.header}` : ''}`;
 
     const result: HfBatchAnalysisResult = {
       batch: true,
-      total: opts.nets.length,
+      total: nets.length,
       completed: succeeded,
       failed,
       summary,
@@ -549,34 +618,32 @@ export async function startAnalysisJob(
     if (req.net !== undefined && req.nets !== undefined) {
       throw new Error('Pass either "net" or "nets" for HF analysis, not both.');
     }
-    let nets: string[];
+    let specs: HfNetSpec[];
     if (req.net !== undefined) {
       const n = nonEmptyString(req.net);
       if (!n) throw new Error('Invalid "net": expected a non-empty net name string.');
-      nets = [n];
+      specs = [{ net: n }];
     } else if (req.nets !== undefined) {
-      nets = uniqueNets(parseStringList(req.nets, 'nets'));
-      if (!nets.length) throw new Error('Invalid "nets": expected at least one net name.');
+      specs = parseNetSpecs(req.nets);
+      if (!specs.length) throw new Error('Invalid "nets": expected at least one net name.');
     } else {
-      nets = uniqueNets(stored.hf.nets);
-      if (!nets.length) {
+      specs = uniqueNets(stored.hf.nets).map((net) => ({ net }));
+      if (!specs.length) {
         throw new Error('Missing "net" (or "nets") for HF analysis, and no default hf.nets are configured via mcp.rcp.setConfig.');
       }
     }
+    const keep = new Set(uniqueNets(specs.map((x) => x.net)));
+    specs = specs.filter((x) => keep.delete(x.net));
+    const nets = specs.map((x) => x.net);
     if (nets.length > MAX_BATCH_NETS) {
       throw new Error(
         `Batch size ${nets.length} exceeds the maximum of ${MAX_BATCH_NETS} nets per call. Split into smaller batches of up to ${MAX_BATCH_NETS} nets.`,
       );
     }
 
-    const explicitSpeedHz =
-      req.speedHz !== undefined
-        ? parseSpeedHzInput(req.speedHz, 'speedHz')
-        : req.speed !== undefined
-          ? parseSpeedHzInput(req.speed, 'speed')
-          : undefined;
+    const call = parseRoleFields(req);
+    if (call.drivers === undefined && stored.hf.drivers) call.drivers = [...stored.hf.drivers];
     const configSpeedHz = stored.hf.speedHz;
-    const drivers = parseDrivers(req) ?? (stored.hf.drivers ? [...stored.hf.drivers] : undefined);
     const draw = req.draw ?? stored.hf.draw;
     const timeoutMs = req.timeoutMs !== undefined ? parseTimeoutMsInput(req.timeoutMs) : stored.hf.timeoutMs;
 
@@ -596,28 +663,13 @@ export async function startAnalysisJob(
     log(`mcp.rcp.startAnalysis: started HF job ${job.jobId} (${nets.join(', ')})`);
 
     if (nets.length === 1) {
-      const hasBoardInfoSpeed = netInfo(boardInfo, nets[0])?.speedHz !== undefined;
-      const useConfigSpeed = explicitSpeedHz === undefined && !hasBoardInfoSpeed && configSpeedHz !== undefined;
-      void runSingleHfJob(job, host, {
-        kind: 'hf',
-        net: nets[0],
-        ...(explicitSpeedHz !== undefined
-          ? { speedHz: explicitSpeedHz }
-          : useConfigSpeed
-            ? { speedHz: configSpeedHz, speedSource: 'config' as const }
-            : {}),
-        ...(drivers !== undefined ? { drivers } : {}),
-        draw,
-        timeoutMs,
-        ...(requestId ? { requestId } : {}),
-      });
+      void runSingleHfJob(job, host, hfRequestFor(specs[0], call, { configSpeedHz, boardInfo, draw, timeoutMs, requestId }));
     } else {
       void runBatchHfJob(job, host, {
-        nets,
-        ...(explicitSpeedHz !== undefined ? { explicitSpeedHz } : {}),
+        specs,
+        call,
         ...(configSpeedHz !== undefined ? { configSpeedHz } : {}),
         boardInfo,
-        ...(drivers !== undefined ? { drivers } : {}),
         draw,
         timeoutMs,
       });
@@ -643,6 +695,7 @@ export async function startAnalysisJob(
   }
   const loads = req.loads !== undefined ? parseStringList(req.loads, 'loads') : stored.dc.loads;
   const currents = req.currents !== undefined ? parseCurrentsInput(req.currents) : stored.dc.currents;
+  const tolerances = (req as Record<string, unknown>).tolerances as Record<string, number | string> | undefined;
   const focus = req.focus !== undefined ? nonEmptyString(req.focus) : stored.dc.focus;
   if (req.focus !== undefined && !focus) {
     throw new Error('Invalid "focus": expected a non-empty component designator string.');
@@ -673,6 +726,7 @@ export async function startAnalysisJob(
     ...(source ? { source } : {}),
     ...(loads ? { loads } : {}),
     ...(currents ? { currents } : {}),
+    ...(tolerances !== undefined ? { tolerances } : {}),
     ...(focus ? { focus } : {}),
     draw,
     timeoutMs,

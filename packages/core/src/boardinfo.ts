@@ -28,6 +28,8 @@ export interface NetInfo {
   edge?: 'fast' | 'normal' | 'slow';
   /** Push-pull drivers also close through the supply decap; open-drain does not. */
   drive?: 'push-pull' | 'open-drain';
+  /** The driver's supply pin that the other edge returns through: `U13.4`, `U13:VDD`, `VDD` or `4`. */
+  supplyPin?: string;
   notes?: string;
 }
 
@@ -40,6 +42,10 @@ export interface LoadInfo {
   /** Typical and peak current, A. */
   typicalA?: number;
   peakA?: number;
+  /** The load's supply tolerance as a fraction of the rail voltage (0.05 for ±5 %). */
+  tolerance?: number;
+  /** The same as an absolute voltage, V. Wins over `tolerance`. */
+  toleranceV?: number;
   notes?: string;
 }
 
@@ -60,8 +66,8 @@ export interface BoardInfo {
 export const emptyBoardInfo = (): BoardInfo => ({ nets: [], loads: [], layers: [] });
 
 export const BOARD_INFO_COLUMNS = [
-  'row', 'net', 'kind', 'protocol', 'speed', 'driver_part', 'driver_pin', 'driver_pin_name', 'receivers', 'diff_partner', 'reference', 'target', 'edge', 'drive',
-  'voltage', 'source_part', 'source_pin', 'load_part', 'load_pin', 'typical_current', 'peak_current',
+  'row', 'net', 'kind', 'protocol', 'speed', 'driver_part', 'driver_pin', 'driver_pin_name', 'receivers', 'diff_partner', 'reference', 'target', 'edge', 'drive', 'supply_pin',
+  'voltage', 'source_part', 'source_pin', 'load_part', 'load_pin', 'typical_current', 'peak_current', 'tolerance',
   'layer', 'pours', 'splits', 'notes',
 ] as const;
 type Column = typeof BOARD_INFO_COLUMNS[number];
@@ -73,7 +79,7 @@ const ALIASES: Record<string, Column> = {
   intendedreference: 'reference', target: 'target', impedancelengthtarget: 'target', impedance: 'target', edgeclass: 'edge',
   drivetype: 'drive', source: 'source_part', sourcepart: 'source_part',
   sourcepin: 'source_pin', load: 'load_part', loadpart: 'load_part', loadpin: 'load_pin', typical: 'typical_current', typicalcurrent: 'typical_current',
-  peak: 'peak_current', peakcurrent: 'peak_current', splits: 'splits', splitsstargrounds: 'splits', stargrounds: 'splits', note: 'notes',
+  peak: 'peak_current', peakcurrent: 'peak_current', supplypin: 'supply_pin', driversupplypin: 'supply_pin', supplytolerance: 'tolerance', tol: 'tolerance', splits: 'splits', splitsstargrounds: 'splits', stargrounds: 'splits', note: 'notes',
 };
 const columnOf = (header: string): Column | undefined => {
   const key = header.toLowerCase().replace(/[^a-z0-9]/g, '');
@@ -124,6 +130,22 @@ export function parseAmps(text: string): number | undefined {
 export const formatAmps = (a: number) => (a < 1 ? `${+(a * 1000).toFixed(3)}mA` : `${+a.toFixed(4)}A`);
 
 /** `3.3`, `3.3V`, `3V3`, `1V8` → V. */
+/** `5%`, `±5 %`, `0.05` → { tolerance: 0.05 }; `150mV`, `0.15V` → { toleranceV: 0.15 }. A bare number above 1 is a percentage. */
+export function parseTolerance(text: string | number): { tolerance?: number; toleranceV?: number } | undefined {
+  if (typeof text === 'number') return Number.isFinite(text) && text > 0 ? { tolerance: text > 1 ? text / 100 : text } : undefined;
+  const t = text.trim().replace(/^±|^\+\/-/, '').trim();
+  let m = /^(\d+(?:[.,]\d+)?)\s*%$/.exec(t);
+  if (m) return { tolerance: Number(m[1].replace(',', '.')) / 100 };
+  m = /^(\d+(?:[.,]\d+)?)\s*(m?)V$/i.exec(t);
+  if (m) return { toleranceV: Number(m[1].replace(',', '.')) * (m[2] ? 1e-3 : 1) };
+  m = /^(\d+(?:[.,]\d+)?)$/.exec(t);
+  if (m) {
+    const v = Number(m[1].replace(',', '.'));
+    return v > 0 ? { tolerance: v > 1 ? v / 100 : v } : undefined;
+  }
+  return undefined;
+}
+
 export function parseVolts(text: string): number | undefined {
   const t = text.trim();
   const rail = /^(\d+)V(\d+)$/i.exec(t);
@@ -209,6 +231,7 @@ export function parseBoardInfoCsv(text: string): ParsedBoardInfo {
         if (drive === 'push-pull' || drive === 'open-drain') n.drive = drive;
         else warnings.push(`line ${line}: drive "${cells.drive}" is not push-pull or open-drain`);
       }
+      if (cells.supply_pin) n.supplyPin = cells.supply_pin;
       if (notes) n.notes = notes;
       info.nets = [...info.nets.filter(x => !sameNet(x.net, n.net)), n];
     }
@@ -225,6 +248,11 @@ export function parseBoardInfoCsv(text: string): ParsedBoardInfo {
       const peak = amps('peak_current');
       if (typ !== undefined) l.typicalA = typ;
       if (peak !== undefined) l.peakA = peak;
+      if (cells.tolerance) {
+        const t = parseTolerance(cells.tolerance);
+        if (!t) warnings.push(`line ${line}: tolerance "${cells.tolerance}" is not a tolerance (use 5%, ±5%, 0.05 or 150mV)`);
+        else Object.assign(l, t);
+      }
       if (notes) l.notes = notes;
       info.loads = [...info.loads.filter(x => !sameLoad(x, l)), l];
     }
@@ -253,14 +281,15 @@ export function formatBoardInfoCsv(info: BoardInfo): string {
     out.push(line({
       row: 'net', net: n.net, kind: n.kind, protocol: n.protocol, speed: n.speedHz ? formatHz(n.speedHz) : undefined,
       driver_part: n.driver ? (n.driver.parts.length ? n.driver.parts.join(';') : 'none') : undefined, driver_pin: n.driver?.pin, driver_pin_name: n.driver?.pinName,
-      receivers: n.receivers?.join(';'), diff_partner: n.diffPartner, reference: n.reference, target: n.target, edge: n.edge, drive: n.drive, notes: n.notes,
+      receivers: n.receivers?.join(';'), diff_partner: n.diffPartner, reference: n.reference, target: n.target, edge: n.edge, drive: n.drive, supply_pin: n.supplyPin, notes: n.notes,
     }));
   }
   for (const l of info.loads) {
     out.push(line({
       row: 'load', net: l.net, voltage: l.voltage !== undefined ? String(l.voltage) : undefined, source_part: l.source?.part, source_pin: l.source?.pin,
       load_part: l.load?.part, load_pin: l.load?.pin, typical_current: l.typicalA !== undefined ? formatAmps(l.typicalA) : undefined,
-      peak_current: l.peakA !== undefined ? formatAmps(l.peakA) : undefined, notes: l.notes,
+      peak_current: l.peakA !== undefined ? formatAmps(l.peakA) : undefined,
+      tolerance: l.toleranceV !== undefined ? `${+(l.toleranceV * 1000).toFixed(3)}mV` : l.tolerance !== undefined ? `${+(l.tolerance * 100).toFixed(3)}%` : undefined, notes: l.notes,
     }));
   }
   for (const l of info.layers)
@@ -326,7 +355,7 @@ export function parseReferenceNets(ref: string | undefined, knownNets?: Iterable
 export interface RailInfo {
   voltage?: number;
   source?: string;
-  loads: { part: string; typicalA?: number; peakA?: number }[];
+  loads: { part: string; typicalA?: number; peakA?: number; tolerance?: number; toleranceV?: number }[];
 }
 
 export function railInfo(info: BoardInfo, rail: string): RailInfo | undefined {
@@ -335,7 +364,7 @@ export function railInfo(info: BoardInfo, rail: string): RailInfo | undefined {
   return {
     voltage: rows.find(r => r.voltage !== undefined)?.voltage,
     source: rows.find(r => r.source)?.source?.part,
-    loads: rows.filter(r => r.load).map(r => ({ part: r.load!.part, typicalA: r.typicalA, peakA: r.peakA })),
+    loads: rows.filter(r => r.load).map(r => ({ part: r.load!.part, typicalA: r.typicalA, peakA: r.peakA, ...(r.tolerance !== undefined ? { tolerance: r.tolerance } : {}), ...(r.toleranceV !== undefined ? { toleranceV: r.toleranceV } : {}) })),
   };
 }
 

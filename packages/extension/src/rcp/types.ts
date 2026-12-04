@@ -1,5 +1,5 @@
-import type { BoardInfo, CheckView, Finding as CoreFinding, LayerInfo, LoadInfo, NetInfo } from '@returnpath/core';
-import type { PublicDcResult, PublicHfResult, PublicRunExecutor } from '../bus.js';
+import type { BoardInfo, CheckView, Finding as CoreFinding, LayerInfo, LoadInfo, NetInfo, SCORING_RULES } from '@returnpath/core';
+import type { PublicDcResult, PublicHfResult, PublicRunExecutor, ScoredFinding } from '../bus.js';
 import type { Role, RoleStyle } from '../style.js';
 
 export type FindingSeverity = 'error' | 'warning' | 'info';
@@ -74,6 +74,8 @@ export interface InfoReplyData {
   unit: 'mm';
   defaultRules: CheckRules;
   topics: string[];
+  /** How scores are computed: formula, coefficients, edge weights and Good/Fair/Needs work cut-offs. */
+  scoring: typeof SCORING_RULES;
 }
 
 export interface NetSummary {
@@ -107,6 +109,9 @@ export interface ListNetsReplyData {
 
 export interface CheckNetRequest {
   net: string;
+  /** Signal speed for this check, Hz (or "12.288 MHz" as `speed`); reported back with speedSource "input". */
+  speedHz?: number;
+  speed?: number | string;
   rules?: PartialCheckRules;
   refresh?: boolean;
 }
@@ -127,10 +132,10 @@ export interface CheckNetReplyData {
   /** False when live pour fills on relevant layers are misplaced above the offset threshold. */
   assessed?: boolean;
   notAssessedReason?: string;
-  /** Resolved signal speed in Hz (BoardInfo → config → net-name assumption). */
+  /** Resolved signal speed in Hz (request → BoardInfo → config → net-name assumption). */
   speedHz?: number;
-  /** Where speedHz came from. */
-  speedSource?: 'boardInfo' | 'config' | 'assumed';
+  /** Where speedHz came from: `input` when passed with the request, `assumed` when guessed from the net name. */
+  speedSource?: 'input' | 'boardInfo' | 'config' | 'assumed';
   segmentsChecked: number;
   viasChecked: number;
   referenceNetsUsed: string[];
@@ -340,7 +345,11 @@ export interface NetInfoInput extends Omit<Partial<NetInfo>, 'driver'> {
   driver?: NetInfo['driver'] | string | string[] | null;
 }
 
-export interface LoadInfoInput extends Omit<Partial<LoadInfo>, 'source' | 'load' | 'voltage'> {
+export interface LoadInfoInput extends Omit<Partial<LoadInfo>, 'source' | 'load' | 'voltage' | 'tolerance' | 'toleranceV'> {
+  /** Supply tolerance: "5%", "±5%", 0.05 (fraction) or "150mV". */
+  tolerance?: number | string;
+  /** Tolerance in volts (number) or "150mV". */
+  toleranceV?: number | string;
   net: string;
   voltage?: number | string;
   source?: LoadInfo['source'] | string;
@@ -407,8 +416,20 @@ export interface StartAnalysisRequest {
   includeLines?: boolean;
   /** Single HF net (for kind="hf"). */
   net?: string;
-  /** Small batch of HF nets (max 10, for kind="hf"). If both net and nets are omitted, uses config.hf.nets. */
-  nets?: string[];
+  /**
+   * Small batch of HF nets (max 10, for kind="hf"): names, or objects
+   * { net, speedHz | speed, driver | drivers, receivers, supplyPin, edge, drive } whose fields win over the call's.
+   * If both net and nets are omitted, uses config.hf.nets.
+   */
+  nets?: (string | { net: string; speedHz?: number; speed?: number | string; driver?: string | string[]; drivers?: string | string[]; receivers?: string[]; supplyPin?: string; edge?: 'fast' | 'normal' | 'slow'; drive?: 'push-pull' | 'open-drain' })[];
+  /** Roles for a single net (or every net of the batch unless the net's own entry says otherwise). They win over BoardInfo and the guesses. */
+  driver?: string | string[];
+  receivers?: string[];
+  supplyPin?: string;
+  edge?: 'fast' | 'normal' | 'slow';
+  drive?: 'push-pull' | 'open-drain';
+  /** DC: per-load supply tolerance for the rail score, e.g. { "U2": "5%" }. Wins over BoardInfo. */
+  tolerances?: Record<string, number | string>;
   speed?: number | string;
   speedHz?: number;
   drivers?: string | string[];
@@ -434,7 +455,7 @@ export interface HfBatchNetItem {
   score?: number;
   status?: 'Good' | 'Fair' | 'Needs work';
   findingsCount?: number;
-  findings?: CoreFinding[];
+  findings?: ScoredFinding[];
   hf?: PublicHfResult;
   lines?: string[];
   logPath?: string;
@@ -446,7 +467,7 @@ export interface HfSingleAnalysisResult {
   batch: false;
   summary: string;
   lines?: string[];
-  findings: CoreFinding[];
+  findings: ScoredFinding[];
   hf: PublicHfResult;
   boardScore?: CheckView;
   logPath?: string;
@@ -540,7 +561,8 @@ export interface RcpHost {
   executor: PublicRunExecutor;
   getLastRun?: () => LastRunSummary | undefined;
   onNetPropsChanged?: (changes: { net: string; edge?: 'fast' | 'normal' | 'slow'; drive?: 'push-pull' | 'open-drain' }[]) => Promise<void>;
-  getBoardScore?: () => CheckView | undefined;
+  /** Board score over the given nets (all stored nets of the current design when omitted). */
+  getBoardScore?: (nets?: string[]) => CheckView | undefined;
 }
 
 export type ServiceEnvelope<T> = { ok: true; data: T } | { ok: false; error: string };

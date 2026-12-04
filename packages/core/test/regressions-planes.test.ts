@@ -211,7 +211,8 @@ test('a fork at a signal via beside a ground via: one hop there, and every branc
   // south). A ground via 1.1 mm from the signal via links Inner1 (the Top reference) to Inner2
   // (the Bottom reference). Every branch's return changes plane at that one via and then runs on
   // Inner2 under its branch. The hop is ~1 mm, graded once for the net, not once per branch; a
-  // ground via 4 mm away makes it a bigger, worse hop.
+  // ground via 4 mm away makes it a bigger hop that scores no better. (Since 0.1.124 a walk to the
+  // return via that encloses 9h² or more makes the hop a note, so both hops here are notes.)
   const J = { x: 20, y: 20 };
   const fork = (off: number) =>
     fourLayer({
@@ -246,7 +247,7 @@ test('a fork at a signal via beside a ground via: one hop there, and every branc
   const farther = solve(fork(3), 'SIG', 'U1').check;
   assert.equal(farther.hops.length, 1, JSON.stringify(farther.hops));
   assert.ok(farther.hops[0].distance > check.hops[0].distance, `${farther.hops[0].distance} vs ${check.hops[0].distance}`);
-  assert.ok(farther.score < check.score, `via 4 mm off ${farther.score} < 1 mm off ${check.score}`);
+  assert.ok(farther.score <= check.score, `via 4 mm off ${farther.score} <= 1 mm off ${check.score}`);
 });
 
 test('a driver whose only ground pin is a through-hole pad closes its loop at that pad', () => {

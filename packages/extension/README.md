@@ -40,13 +40,48 @@ The CSV has one row per net, rail load or layer; the first column `row` says whi
 
 | `row` | Columns used |
 | --- | --- |
-| `net` | `net`; `kind`: clock, data, bus, diff pair, power, ground, analog or control; `protocol` (I2C, SPI, UART, USB, MCO…); `speed` (`400k`, `8 MHz`, `115200`); `driver_part`, `driver_pin`, `driver_pin_name` (several parts separated by `;`, `none` for no driver); `receivers`; `diff_partner`; `reference` (intended return reference, such as `GND on In1`); `target` (impedance or length target); `notes` |
-| `load` | `net` (the rail); `voltage` (`3.3`, `3V3`); `source_part`, `source_pin`; `load_part`, `load_pin`; `typical_current`, `peak_current` (`150mA`, or amps such as `0.15`); `notes` |
+| `net` | `net`; `kind`: clock, data, bus, diff pair, power, ground, analog or control; `protocol` (I2C, SPI, UART, USB, MCO…); `speed` (`400k`, `8 MHz`, `115200`); `driver_part`, `driver_pin`, `driver_pin_name` (several parts separated by `;`, `none` for no driver); `edge` (fast, normal, slow); `drive` (push-pull, open-drain); `supply_pin` (the driver's supply pin: `U13.4`, `U13:VDD`, a pin number or name); `receivers`; `diff_partner`; `reference` (intended return reference, such as `GND on In1`); `target` (impedance or length target); `notes` |
+| `load` | `net` (the rail); `voltage` (`3.3`, `3V3`); `source_part`, `source_pin`; `load_part`, `load_pin`; `typical_current`, `peak_current` (`150mA`, or amps such as `0.15`); `tolerance` (the load's supply tolerance: `5%`, `±5%`, `0.05`, or a drop in volts such as `150mV`); `notes` |
 | `layer` | `layer`; `pours` (the nets poured on it); `splits` (intentional splits and star grounds); `notes` |
 
 The stored peak currents, pins, receivers, targets and layer rows are kept and shown, but the analyses do not use them yet.
 
 It reads tracks, arcs, vias, free and component pads, pours, computed pour fills, copper fills and the stackup through the API (`src/eda-board.ts`). Plane-layer copper has no pour, so it takes its net from the fill-mode-2 (`INNER_ELECTRICAL_LAYER`) `Fill` it overlaps most. The overlay is temporary: it is drawn with `dmt_EditorControl.generateIndicatorMarkers` and removed with `removeIndicatorMarkers`, so nothing is saved in the document or the undo history (`src/overlay.ts`). Green outlines show the ±3h band, red the band without copper and centreline gaps, orange the detour path, and blue the links from vias to return vias or decaps and from splits to bridging caps. The findings are listed in a dialog.
+
+### Scores
+
+Every HF result and every DC rail carries a score from 0 to 100 and a breakdown of how it was reached. `mcp.rcp.info` returns the same numbers as `scoring`, so a review can set its thresholds against them.
+
+**Formula.** `score = round(100 / (1 + P))`, with `P = Σ coef × w` over the net's terms. A net with no terms scores 100.
+
+| Term | `coef` |
+| --- | --- |
+| error (flagged loop, hop, closure, or a solver error finding with no term of its own) | 0.5 |
+| warning (noted loop, hop or closure, or a solver warning with no term of its own) | 0.1 |
+| info (ok) | 0 |
+| choke point | 0.2 |
+| deviation of the return from under the trace | extra loop area / (length × h) |
+
+`w` is the edge weight: `fast` 3, `normal` 1, `slow` 0.5. A DC rail uses `w = 1`. An open-drain net does not count the driver's supply loop.
+
+**Labels.** `Good` at 90 or more, `Fair` from 70 to 89, `Needs work` below 70.
+
+**Every finding is scored.** Each solver finding is graded onto the score term on the same copper (a loop on its excursion, a via on its hop, a driver finding on its closure) and takes that term's severity; a finding with no such term gets its own term, charged as in the table. In the reply each finding has `severity` (`error | warning | info`), `solverSeverity`, `term`, `points` (its share of `100 − score`), and `why` when it costs nothing (for example `closure within the limit`, `information only`, or `same copper as an earlier finding: … is counted once`). A via whose walk to the nearest return via encloses 9h² or more is at least a warning. A solver error the scorer cannot place (the return runs outside ±h without forming an excursion) is listed under `notScored` with the reason, not charged.
+
+**Breakdown.** `hf.scoring.breakdown` is `{ formula, start: 100, edge, drive, weight, penalty, deductions, findings, notScored, score, status }`: every deduction with its `coef`, `penalty`, `points`, text, fix and place, and the findings behind it. `hf.scoring.speedHz` and `speedSource` state the speed the check used.
+
+**DC rails.** `dc.railScore` is `{ rail, ground, voltage, formula, start, weight: 1, penalty, deductions, findings, loads, score, status }`. Per load, the supply plus return IR drop is compared with the load's tolerance (from `tolerances`, or the `boardInfo` load row): up to 50 % of it is ok, up to 100 % a warning, above that an error. With no tolerance, or without load currents (the drops are then per amp), the load is `unknown` and costs nothing. An unconnected load is an error; each track, choke or via below the IPC-2221 width for the load current is a warning.
+
+**No stale results.** Results are per run. Every HF result has `hf.run = { at, design }` and every DC result `dc.run`, where `design` is the board's fingerprint (`nets`, `tracks`, `vias`, `pads`, `pours`, `hash`). Stored checks from another design, and of nets no longer on the board, are dropped; a batch's `boardScore` covers only the nets of that run.
+
+### Roles
+
+`hf.roles` lists what the check assumed about the net: `driver`, `receivers`, `drive`, `edge`, `supplyPin` and `speedHz`, each `{ value, source: "input" | "guessed", via? }`. `input` means the request or `boardInfo` gave it; `guessed` means the extension worked it out from the board. The score is computed with exactly these roles. Guesses:
+
+- **Driver**: a part with an output-like pin on the net, also one that reaches the net through a series resistor, ferrite or inductor (`U13`, through `R44`).
+- **Supply pin**: the driver's pin on the rail, by rail name, pin name, or through a ferrite or resistor to the rail; a digital supply (`VDD`, `VCC`, `VDDIO`) before an analog one (`VDDA`, `AVDD`).
+- **Drive**: open-drain for I²C, IRQ, INT and alert nets; push-pull for SPI, UART, I²S and clock nets, and for a pin named `SDO`, `MISO`, `MOSI`, `SCK` or `TXD`, even with a pull-up on the net.
+- **Edge**: fast for clocks, slow for reset, UART and I²C, normal otherwise.
 
 ## Agent bridge (`mcp.rcp.*`)
 
@@ -159,9 +194,9 @@ Fast geometry checks and markers still work directly too:
 
 | Topic | Request (`message`) | Reply (`data`) |
 | --- | --- | --- |
-| `mcp.rcp.info` | `null` or `{}` | `{ service, version, pcbUuid, copperLayers, stackup, unit, defaultRules, topics }` |
+| `mcp.rcp.info` | `null` or `{}` | `{ service, version, pcbUuid, copperLayers, stackup, unit, defaultRules, topics, scoring }` |
 | `mcp.rcp.listNets` | `{ offset?, limit?, includePower? }` | `{ unit, total, totalAll, offset, limit, includePower, hasMore, nets, truncated? }` |
-| `mcp.rcp.checkNet` | `{ net, rules?, refresh? }` | `{ net, unit, skipped?, reason?, assessed?, notAssessedReason?, speedHz?, speedSource?, segmentsChecked, viasChecked, referenceNetsUsed, rulesApplied, summary, findings, truncated?, warnings? }` |
+| `mcp.rcp.checkNet` | `{ net, rules?, refresh?, speed?, speedHz? }` | `{ net, unit, skipped?, reason?, assessed?, notAssessedReason?, speedHz?, speedSource?, segmentsChecked, viasChecked, referenceNetsUsed, rulesApplied, summary, findings, truncated?, warnings? }` |
 | `mcp.rcp.probeCopper` | `{ layer, x, y, radiusMm? }` | `{ unit, layer, x, y, radiusMm, nets, verdict, tracks, pours, fills }` |
 | `mcp.rcp.showFindings` | `{ findings, color?, lineWidth?, zoom?, clearExisting? }` | `{ shown, unit }` |
 | `mcp.rcp.clearMarkers` | `null` or `{}` | `{ cleared, unit }` |
@@ -173,7 +208,7 @@ Fast geometry checks and markers still work directly too:
 
 #### `mcp.rcp.info`
 
-Returns extension metadata, active PCB UUID, copper layer count, physical stackup, unit (`"mm"`), default check rules, and registered topic names. Requires a focused PCB document (`documentType === 3`).
+Returns extension metadata, active PCB UUID, copper layer count, physical stackup, unit (`"mm"`), default check rules, registered topic names, and `scoring`: the score formula, coefficients, edge weights and label cut-offs described under [Scores](#scores). Requires a focused PCB document (`documentType === 3`).
 
 ```json
 {
@@ -257,7 +292,7 @@ Lists PCB nets in pages so replies stay small on large boards.
 
 #### `mcp.rcp.checkNet`
 
-Runs return-current-path checks for a single net (matched case-insensitively, matching EasyEDA's net semantics). Adjacent findings along a trace are merged to keep replies compact. The reply includes `speedHz` and `speedSource` (`boardInfo` → config → `assumed` from the net name) so assumed-speed labelling can be checked over the bridge. When live pour fills on relevant layers are misplaced above the offset threshold, the reply sets `assessed: false` with `notAssessedReason` instead of returning 0 findings over bad copper.
+Runs return-current-path checks for a single net (matched case-insensitively, matching EasyEDA's net semantics). Adjacent findings along a trace are merged to keep replies compact. The reply includes `speedHz` and `speedSource`: `input` when the request passes `speed`/`speedHz`, else `boardInfo` → `config` → `assumed` from the net name, so assumed-speed labelling can be checked over the bridge. When live pour fills on relevant layers are misplaced above the offset threshold, the reply sets `assessed: false` with `notAssessedReason` instead of returning 0 findings over bad copper.
 
 **Request:**
 
@@ -365,10 +400,10 @@ Starts a full HF or DC return-path analysis through the extension's existing sol
 - `waitMs` (`number`, default `5000`, range `0..55000`): how long to wait for completion before returning a pollable `"running"` handle. Fast single-net HF runs usually finish within `waitMs` and return `status: "completed"` in one call; slower DC solves or multi-net batches return `status: "running"` with `jobId` and `pollTopic: "mcp.rcp.getAnalysis"`. Pass `0` for immediate fire-and-poll.
 - `includeLines` (`boolean`, default `true`): include human-readable report `lines` in the reply (set `false` for smaller replies).
 - **HF fields** (`kind: "hf"`):
-  - `net` (`string`) OR `nets` (`string[]`, max **10** nets per batch): which signal net(s) to analyse. When both are omitted, uses `config.hf.nets`. Split larger net sets into batches of up to 10.
-  - `speed` (`string | number`) / `speedHz` (`number`), `drivers` (`string | string[]`) / `source` (`string`): optional overrides (otherwise uses `boardInfo` and automatic signal/driver recognition).
+  - `net` (`string`) OR `nets` (max **10** nets per batch): which signal net(s) to analyse. When both are omitted, uses `config.hf.nets`. Split larger net sets into batches of up to 10. Each entry of `nets` is a net name or an object `{ net, speedHz?, speed?, driver?, drivers?, receivers?, supplyPin?, edge?, drive? }`; an object's fields apply to that net only and win over the same fields at the top level of the request.
+  - `speed` (`string | number`) / `speedHz` (`number`), `drivers` or `driver` (`string | string[]`) / `source` (`string`), `receivers` (`string[]`), `supplyPin` (`"U13.4"`, `"U13:VDD"`, a pin number or name), `edge` (`"fast" | "normal" | "slow"`), `drive` (`"push-pull" | "open-drain"`): optional roles for every net of the call. A role passed here or set in `boardInfo` is used as given; otherwise it is guessed from the board (see [Roles](#roles)).
 - **DC fields** (`kind: "dc"`):
-  - `rail` (`string`, falls back to `config.dc.rail`), `railNets` (`string[]`), `ground` (`string`), `source` (`string`), `loads` (`string[]`), `currents` (`Record<string, number | string> | string`), `focus` (`string`). Omitted fields fall back to `config.dc`, `boardInfo`, and board inference.
+  - `rail` (`string`, falls back to `config.dc.rail`), `railNets` (`string[]`), `ground` (`string`), `source` (`string`), `loads` (`string[]`), `currents` (`Record<string, number | string> | string`), `tolerances` (`Record<string, number | string>`: per load, `"5%"`, `0.05` or `"150mV"`; falls back to the `tolerance` of the `boardInfo` load rows), `focus` (`string`). Omitted fields fall back to `config.dc`, `boardInfo`, and board inference.
 - `draw` (`boolean`, optional): whether to draw the temporary overlay on the PCB canvas (defaults to `config.hf.draw` / `config.dc.draw`, which default to `true`).
 - `timeoutMs` (`number`, optional, `1000..300000`): per-net HF or DC solver time budget.
 

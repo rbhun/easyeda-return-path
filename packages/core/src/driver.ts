@@ -50,6 +50,56 @@ export function pinRole(name: string | undefined): { role: PinRole; why: string 
   return { role: 'unknown', why: `pin ${name}` };
 }
 
+/** A two-pad part in series with a signal: resistor, ferrite or inductor (a capacitor blocks DC, a diode is not a link). */
+const SERIES_DES_RE = /^(?:R|FB|L)\d/i;
+
+export interface SeriesLink {
+  part: Component;
+  /** Its pad on the net, and its pad on the other side. */
+  onNet: Pad;
+  other: Pad;
+}
+
+/** Two-pad series parts joining `net` to another net that is neither ground nor a power rail. */
+export function seriesLinks(board: Pick<Board, 'components' | 'pads'>, net: string): SeriesLink[] {
+  const pads = new Map(board.pads.map((p) => [p.id, p]));
+  const out: SeriesLink[] = [];
+  for (const c of board.components) {
+    if (!SERIES_DES_RE.test(c.designator) || c.padIds.length !== 2) continue;
+    const [a, b] = c.padIds.map((id) => pads.get(id));
+    if (!a || !b) continue;
+    const onNet = a.net && sameNet(a.net, net) ? a : b.net && sameNet(b.net, net) ? b : undefined;
+    const other = onNet === a ? b : a;
+    if (!onNet || !other.net || sameNet(other.net, net) || isGroundNet(other.net) || looksLikePowerNet(other.net)) continue;
+    out.push({ part: c, onNet, other });
+  }
+  return out;
+}
+
+export interface DriverEntry {
+  comp: Component;
+  /** Where the driver drives the net: its own pad on the net, or the series part's pad on the net. */
+  pad: Pad;
+  /** The driver's own signal pad (on the net, or on the far side of the series part). */
+  own: Pad;
+  /** The series part between them, when there is one. */
+  through?: Component;
+}
+
+/** Where part `designator` drives `net`: directly, or through one series resistor, ferrite or inductor. */
+export function driverEntry(board: Pick<Board, 'components' | 'pads'>, designator: string, net: string): DriverEntry | undefined {
+  const comp = board.components.find((c) => c.designator === designator);
+  if (!comp) return undefined;
+  const own = board.pads.filter((p) => p.componentId === comp.id);
+  const direct = own.find((p) => p.net && sameNet(p.net, net));
+  if (direct) return { comp, pad: direct, own: direct };
+  for (const link of seriesLinks(board, net)) {
+    const far = own.find((p) => p.net && sameNet(p.net, link.other.net));
+    if (far) return { comp, pad: link.onNet, own: far, through: link.part };
+  }
+  return undefined;
+}
+
 export const isPassive = (c: Component) =>
   /^(?:R|RN|C|L|FB|D|LED|TP|F)\d/i.test(c.designator) || (c.padIds.length <= 2 && !/^(?:U|IC|J|P|CN|X|Y|Q)\d/i.test(c.designator));
 
@@ -69,6 +119,18 @@ export function guessDrivers(board: Board, net: string): DriverGuess {
     if (!c || isPassive(c)) continue;
     seen.add(c.id);
     candidates.push({ designator: c.designator, pad: p, ...pinRole(p.pinName) });
+  }
+  // A part behind a series resistor or ferrite (a clock source through its damping resistor)
+  // drives the net too: its pin on the far side is named.
+  for (const link of seriesLinks(board, net)) {
+    for (const p of board.pads) {
+      if (!p.net || !link.other.net || !sameNet(p.net, link.other.net) || !p.componentId || seen.has(p.componentId) || p.componentId === link.part.id) continue;
+      const c = comps.get(p.componentId);
+      if (!c || isPassive(c)) continue;
+      seen.add(c.id);
+      const r = pinRole(p.pinName);
+      candidates.push({ designator: c.designator, pad: p, role: r.role, why: `${r.why}, through ${link.part.designator}` });
+    }
   }
   // On a bus driven from either end (I2C, SWDIO) the pin names cannot settle it.
   if (pinRole(net).role === 'bidirectional') return { candidates, drivers: [], confident: false };
@@ -95,26 +157,30 @@ export interface DriverLoop {
  * leaves through the supply pin nearest the signal pin, and the decap is the shortest pin → cap →
  * pin path on that pin's net.
  */
-export function driverLoop(board: Board, designator: string, net: string, refNet: string): DriverLoop | null {
-  const comp = board.components.find((c) => c.designator === designator);
-  if (!comp) return null;
+export function driverLoop(board: Board, designator: string, net: string, refNet: string, supplyPinRef?: string): DriverLoop | null {
+  const entry = driverEntry(board, designator, net);
+  if (!entry) return null;
+  const comp = entry.comp;
   const own = board.pads.filter((p) => p.componentId === comp.id);
-  const signalPad = own.find((p) => p.net === net);
-  if (!signalPad) return null;
+  const signalPad = entry.own;
   const nearest = (ps: Pad[], to: Pt) => [...ps].sort((a, b) => dist(a.at, to) - dist(b.at, to))[0];
   const onRef = own.filter((p) => p.net === refNet);
   // GND, EP, −Vo, or VSS. An enable pin tied to the same net does not take this edge.
   const refPin = nearest(isGroundNet(refNet) ? returnPads(onRef, refNet).pads : onRef, signalPad.at);
-  const partner = (n: string) => (isGroundNet(refNet) ? looksLikePowerNet(n) : isGroundNet(n));
-  const supplyPins = own.filter((p) => p.net && p.net !== net && p.net !== refNet && partner(p.net));
+  const toGround = isGroundNet(refNet);
+  const partner = (p: Pad) => !!p.net && (toGround ? supplyNet(board, p) : isGroundNet(p.net));
+  const named = supplyPinRef ? findPin(own, designator, supplyPinRef) : undefined;
+  const supplyPins = named ? [named] : own.filter((p) => p.net && p.net !== net && p.net !== signalPad.net && p.net !== refNet && partner(p));
   // The other edge leaves through the supply pin nearest the signal pin, not the one with the
   // shortest cap somewhere else on the package. Its rail can have several pins (U2 has 3V3 on
   // pins 6 and 30): they are bonded together inside, so the decap counts at whichever of them it
-  // sits next to.
-  const supplyPin = nearest(supplyPins, signalPad.at);
+  // sits next to. A digital output is powered from the digital supply, so an analog supply pin
+  // (VDDA, AVDD, a rail named …A) is used only when the part has no other.
+  const digital = supplyPins.filter((p) => !analogSupply(p));
+  const supplyPin = nearest(digital.length ? digital : supplyPins, signalPad.at);
   const loop: DriverLoop = { designator, signalPad, refNet, refPin, supplyPin };
   if (!refPin || !supplyPin) return loop;
-  const railPins = supplyPins.filter((p) => p.net === supplyPin.net);
+  const railPins = own.filter((p) => p.net === supplyPin.net);
   const refPins = isGroundNet(refNet) ? returnPads(onRef, refNet).pads : onRef;
   const pads = new Map(board.pads.map((p) => [p.id, p]));
   let best = Infinity;
@@ -135,6 +201,57 @@ export function driverLoop(board: Board, designator: string, net: string, refNet
     }
   }
   return loop;
+}
+
+const SUPPLY_PIN_RE = /^(?:[AD]?V(?:DD|CC)\w*|V(?:DD|CC)[AD]?\w*|VIO|VDDIO\w*|IOVDD|VBAT|VIN|V\+|PVDD|DVDD|AVDD|AVCC)$/i;
+const ANALOG_RE = /^(?:AVDD|AVCC|VDDA|VCCA|VREF\w*|VA)$|(?:^|_)(?:A|ANA|ANALOG)$|\dV\d*A$/i;
+
+const analogSupply = (p: Pad) => ANALOG_RE.test(p.pinName ?? '') || (!!p.net && ANALOG_RE.test(p.net.replace(/^[/\\]+/, '')));
+
+/**
+ * A pin on a supply rail: the net is named like one, or the pin is named like a supply pin, or
+ * the net reaches a rail through a ferrite, inductor or resistor ($2N161 = 3V3 through FB3).
+ */
+function supplyNet(board: Board, p: Pad): boolean {
+  if (!p.net || isGroundNet(p.net)) return false;
+  if (looksLikePowerNet(p.net)) return true;
+  if (SUPPLY_PIN_RE.test((p.pinName ?? '').trim())) return true;
+  return reachesRail(board, p.net);
+}
+
+function reachesRail(board: Board, net: string, depth = 2): boolean {
+  const pads = new Map(board.pads.map((q) => [q.id, q]));
+  let frontier = [net];
+  const seen = new Set(frontier.map(netKey));
+  for (let d = 0; d < depth && frontier.length; d++) {
+    const next: string[] = [];
+    for (const c of board.components) {
+      if (!SERIES_DES_RE.test(c.designator) || c.padIds.length !== 2) continue;
+      const [a, b] = c.padIds.map((id) => pads.get(id));
+      if (!a?.net || !b?.net) continue;
+      for (const [x, y] of [[a, b], [b, a]] as const) {
+        if (!frontier.some((n) => sameNet(n, x.net))) continue;
+        if (looksLikePowerNet(y.net)) return true;
+        if (isGroundNet(y.net) || seen.has(netKey(y.net))) continue;
+        seen.add(netKey(y.net));
+        next.push(y.net);
+      }
+    }
+    frontier = next;
+  }
+  return false;
+}
+
+/** A pin by `U13.4`, `U13:VDD`, `4` or `VDD` (number or schematic name, any case). */
+export function findPin(own: Pad[], designator: string, ref: string): Pad | undefined {
+  let r = ref.trim();
+  const m = /^([A-Za-z]+\d+)[.:](.+)$/.exec(r);
+  if (m) {
+    if (m[1].toUpperCase() !== designator.toUpperCase()) return undefined;
+    r = m[2];
+  }
+  const key = r.toUpperCase();
+  return own.find((p) => p.number.toUpperCase() === key) ?? own.find((p) => (p.pinName ?? '').toUpperCase() === key) ?? own.find((p) => !!p.net && sameNet(p.net, r));
 }
 
 export interface DriverGroundBoard {

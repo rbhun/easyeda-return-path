@@ -5,6 +5,7 @@ import {
   parseAmps,
   parseCurrents,
   parseHz,
+  parseTolerance,
   parseNetKind,
   parseVolts,
   uniqueNets,
@@ -408,6 +409,10 @@ function parseNetInfoEntry(raw: unknown, idx: number): NetInfo {
     }
     out.drive = dr;
   }
+  if (obj.supplyPin !== undefined && obj.supplyPin !== null) {
+    if (typeof obj.supplyPin !== 'string' || !obj.supplyPin.trim()) throw new Error(`Invalid "boardInfo.nets[${idx}].supplyPin": expected a pin like "U13.4", "U13:VDD" or "VDD".`);
+    out.supplyPin = obj.supplyPin.trim();
+  }
   if (obj.notes !== undefined) {
     if (typeof obj.notes !== 'string') throw new Error(`Invalid "boardInfo.nets[${idx}].notes": expected a string.`);
     if (obj.notes.trim()) out.notes = obj.notes.trim();
@@ -489,6 +494,13 @@ function parseLoadInfoEntry(raw: unknown, idx: number): LoadInfo {
     out.peakA = parseAmpValue(obj.peakA, `boardInfo.loads[${idx}].peakA`);
   } else if (obj.peakCurrent !== undefined) {
     out.peakA = parseAmpValue(obj.peakCurrent, `boardInfo.loads[${idx}].peakCurrent`);
+  }
+  for (const key of ['tolerance', 'toleranceV'] as const) {
+    const v = obj[key];
+    if (v === undefined || v === null) continue;
+    const parsed = typeof v === 'number' || typeof v === 'string' ? parseTolerance(key === 'toleranceV' && typeof v === 'number' ? `${v}V` : v) : undefined;
+    if (!parsed) throw new Error(`Invalid "boardInfo.loads[${idx}].${key}": use 5%, 0.05 or 150mV.`);
+    Object.assign(out, parsed);
   }
   if (obj.notes !== undefined) {
     if (typeof obj.notes !== 'string') throw new Error(`Invalid "boardInfo.loads[${idx}].notes": expected a string.`);

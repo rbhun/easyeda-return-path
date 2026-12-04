@@ -1,7 +1,7 @@
 // A check on top of the solved return. It does not search for a path: it measures the polyline the
 // solver drew, grades the excursions and the hops, and turns that into a score. Lengths are mm.
 import { isGroundNet, looksLikePowerNet, returnPads } from './dc/rails.js';
-import { driverLoop, isPassive } from './driver.js';
+import { driverEntry, driverLoop, isPassive } from './driver.js';
 import { add, dist, distPointSeg, distToPaths, lerp, mul, pointInPaths, sub } from './geom.js';
 import { sameNet } from './nets.js';
 import { BESIDE_PAD_MM, DEFAULT_HEIGHT_MM } from './returncost.js';
@@ -9,6 +9,7 @@ import { MULTI_LAYER } from './types.js';
 import type { Analysis, ChainResult } from './analyze.js';
 import type { Board, Pad, Path, Pt } from './types.js';
 import type { ReturnTrace, ReturnVia } from './returnpath.js';
+import type { DesignFingerprint } from './fingerprint.js';
 
 const MIL = 0.0254;
 
@@ -26,11 +27,16 @@ export interface CheckProps {
   pin?: string;
   edge: EdgeClass;
   drive: DriveType;
+  /** The driver's supply pin (`U13.4`, `VDD`), overriding the guess. */
+  supplyPin?: string;
 }
 
 /** One penalty, before it is multiplied by the edge-class weight. */
-interface Term {
-  kind: 'deviation' | 'transition' | 'closure' | 'choke';
+export interface Term {
+  /** Stable within one check: kind and place. Graded findings name the term that scores them. */
+  id?: string;
+  /** `finding`: a solver finding that no excursion, hop or closure of the check covers. */
+  kind: 'deviation' | 'transition' | 'closure' | 'choke' | 'finding';
   /** Penalty = coef × w. A supply-loop term counts only for a push-pull driver. */
   coef: number;
   supply?: boolean;
@@ -77,6 +83,8 @@ export interface CheckHop {
   /** True when the distance is measured from a via of the signal. */
   fromSignalVia: boolean;
   near: string;
+  /** Extra loop of the walk from the signal via to this ground via, mm², when it is 9h² or more. */
+  leadArea?: number;
 }
 
 export interface CheckClosure {
@@ -130,6 +138,67 @@ export interface NetCheck {
   status: Status;
   /** A stored pour fill did not match the copper and was left as drawn. */
   provisional?: boolean;
+  /** Every solver finding of the net, graded by the term that scores it. Absent on checks stored before 0.1.124. */
+  graded?: GradedFinding[];
+  /** When the net was solved (ISO time), and the design revision it was solved on. */
+  checkedAt?: string;
+  design?: DesignFingerprint;
+}
+
+export type Severity3 = 'error' | 'warning' | 'info';
+
+/**
+ * A solver finding as scored. Its severity is the grade of the term it belongs to (flag → error,
+ * note → warning, ok / unknown → info), so an error always costs more than a warning and an info
+ * costs nothing. `term` names that term; a finding no part of the check covers has its own term.
+ */
+export interface GradedFinding {
+  severity: Severity3;
+  kind: string;
+  message: string;
+  at: Pt;
+  /** The solver's own severity, before grading. */
+  solverSeverity: 'error' | 'warn' | 'ok';
+  term?: string;
+  /** Why the finding costs nothing, when it does not. */
+  why?: string;
+}
+
+/** Penalty coefficient per grade, before the edge-class weight. A choke is 0.2. */
+export const GRADE_COEF = { flag: 0.5, note: 0.1, ok: 0 } as const;
+
+export interface BreakdownDeduction {
+  id: string;
+  kind: Term['kind'];
+  grade: Grade;
+  severity: Severity3;
+  /** coef × w is this term's share of the penalty sum P. */
+  coef: number;
+  penalty: number;
+  /** Whole points off, the rounded share of (100 − score). They add up to 100 − score. */
+  points: number;
+  text: string;
+  fix: string;
+  at: Pt;
+  /** Indices into `findings` that this term scores. */
+  findings: number[];
+}
+
+export interface ScoreBreakdown {
+  formula: string;
+  start: 100;
+  edge: EdgeClass;
+  drive: DriveType;
+  /** Edge-class weight w. */
+  weight: number;
+  /** Penalty sum P = Σ coef × w. */
+  penalty: number;
+  deductions: BreakdownDeduction[];
+  findings: (GradedFinding & { points: number })[];
+  /** Graded items that cost nothing, with the reason. */
+  notScored: { text: string; at: Pt; why: string }[];
+  score: number;
+  status: Status;
 }
 
 export interface PointLine {
@@ -160,6 +229,7 @@ export interface CheckRow {
   points: PointLine[];
   findings: FindingLine[];
   also?: { driver: string; score: number }[];
+  checkedAt?: string;
 }
 
 export interface CheckView {
@@ -167,11 +237,15 @@ export interface CheckView {
   score: number;
   status: Status;
   rows: CheckRow[];
+  /** Latest solve among the rows, and the design revision they were all solved on (absent when they differ or predate 0.1.124). */
+  run?: { at: string; design: DesignFingerprint };
 }
 
 const SLOW = /(^|_)(RESET|NRESET|NRST|RST|UART|I2C|SDA|SCL)(\d|$|_)|(^|_)(TXD?|RXD?)\d*$/i;
 const FAST = /(^|_)(SCK|SCLK|BCLK|BCK|WCLK|LRCLK|LRCK|MCLK|MCK|XTAL|OSC|CLK|CLOCK)(\d|$|_)/i;
 const OPEN = /(^|_)(I2C|SDA|SCL|IRQ|NIRQ|INT|NINT|ALERT)(\d|$|_)/i;
+const PUSH_PULL = /(^|_)(MISO|MOSI|CIPO|COPI|SDO|SDI|SCK|SCLK|SPI\w*|CS|NCS|SS|NSS|TXD?|RXD?|DOUT|DIN|BCLK|BCK|WCLK|LRCLK|LRCK|MCLK|MCK|CLK\w*)(\d|$|_)/i;
+const PUSH_PULL_PIN = /^(?:\S*[/_])?(SDO|MISO|CIPO|MOSI|COPI|SCK|SCLK|TXD?|DOUT|CLK_?OUT|MCO\d*)$/i;
 
 /** Edge class from the net name. A clock is fast, a chip-select is normal, a reset is slow. */
 export function guessEdge(net: string): EdgeClass {
@@ -184,6 +258,9 @@ export function guessEdge(net: string): EdgeClass {
 /** Push-pull, unless the name is an open-drain bus or a resistor pulls the net up to a rail. */
 export function guessDrive(board: Board, net: string): DriveType {
   if (OPEN.test(net.toUpperCase().replace(/[\s.-]+/g, '_'))) return 'open-drain';
+  // A pull-up on a recognised push-pull line (SPI SDO/MISO, a clock, a UART TX) holds the bus
+  // while the driver is tri-stated: it does not make the driver open-drain.
+  if (PUSH_PULL.test(net.toUpperCase().replace(/[\s.-]+/g, '_')) || board.pads.some((p) => p.net && sameNet(p.net, net) && PUSH_PULL_PIN.test(p.pinName ?? ''))) return 'push-pull';
   const comps = new Map(board.components.map((c) => [c.id, c]));
   const by = new Map<string, { net?: string }[]>();
   for (const p of board.pads) {
@@ -202,9 +279,14 @@ export function guessDrive(board: Board, net: string): DriveType {
   return 'push-pull';
 }
 
+/** Label cut-offs: Good at 90 and above, Fair at 70 and above, else Needs work. */
+export const STATUS_CUTOFFS = { good: 90, fair: 70 } as const;
+
+export const SCORE_FORMULA = 'score = round(100 / (1 + P)), P = Σ coef × w; coef: flag 0.5, note 0.1, ok 0, choke 0.2, deviation = extra loop area / (length × h); w: fast 3, normal 1, slow 0.5';
+
 export function statusOf(score: number): Status {
-  if (score >= 90) return 'Good';
-  if (score >= 70) return 'Fair';
+  if (score >= STATUS_CUTOFFS.good) return 'Good';
+  if (score >= STATUS_CUTOFFS.fair) return 'Fair';
   return 'Needs work';
 }
 
@@ -815,10 +897,10 @@ function loopGrade(pathMm: number, netMm: number): Grade {
   return 'ok';
 }
 
-function closuresOf(board: Board, net: string, driver: string | undefined, samples: Sample[], netMm: number, supplyUnknown: boolean, closureAt?: Pt): CheckClosure[] {
+function closuresOf(board: Board, net: string, driver: string | undefined, samples: Sample[], netMm: number, supplyUnknown: boolean, closureAt?: Pt, supplyPinRef?: string): CheckClosure[] {
   if (!driver) return [];
   const comp = board.components.find((c) => c.designator === driver);
-  const pin = comp && board.pads.find((p) => p.componentId === comp.id && sameNet(p.net, net));
+  const pin = driverEntry(board, driver, net)?.pad;
   const out: CheckClosure[] = [];
   const via = closureAt ?? (pin ? closureVia(board, driver, pin.at) : undefined);
   if (pin && via && samples.length) {
@@ -826,7 +908,7 @@ function closuresOf(board: Board, net: string, driver: string | undefined, sampl
     const here = samples.filter((s) => s.walk === atPin.walk);
     const atVia = nearestSample(here, via) ?? atPin;
     const length = Math.abs(atPin.s - atVia.s) + dist(atVia, via);
-    const own = board.pads.filter((p) => p.componentId === comp.id);
+    const own = board.pads.filter((p) => p.componentId === comp!.id);
     const grounds = [...new Set(own.map((p) => p.net).filter((n): n is string => !!n && isGroundNet(n)))];
     const atPad = grounds.flatMap((g) => returnPads(own, g).pads).some((p) => viaOnPad(via, p));
     const signalPad = [...own].sort((a, b) => dist(a.at, pin.at) - dist(b.at, pin.at))[0];
@@ -868,7 +950,7 @@ function closuresOf(board: Board, net: string, driver: string | undefined, sampl
   }
   const refNet = comp && board.pads.find((p) => p.componentId === comp.id && p.net && isGroundNet(p.net))?.net;
   if (!refNet) return out;
-  const loop = driverLoop(board, driver, net, refNet);
+  const loop = driverLoop(board, driver, net, refNet, supplyPinRef);
   if (!loop?.supplyPin) return out;
   if (!loop.decap) {
     out.push({ kind: 'vdd', at: loop.supplyPin.at, length: Infinity, grade: 'flag', text: `No decap from ${driver} ${loop.supplyPin.net} to ${refNet}` });
@@ -904,6 +986,8 @@ function deviationText(e: CheckExcursion, near: string): string {
     : `Return leaves the trace${where} (${area} extra loop)`;
 }
 
+const termId = (kind: string, at: Pt) => `${kind}@${at.x.toFixed(2)},${at.y.toFixed(2)}`;
+
 function termsOf(check: Omit<NetCheck, 'terms' | 'score' | 'status' | 'rW' | 'deviation'> & { r: number }): Term[] {
   const aim = practicalMm(check.h);
   const terms: Term[] = [];
@@ -911,6 +995,7 @@ function termsOf(check: Omit<NetCheck, 'terms' | 'score' | 'status' | 'rW' | 'de
   for (const e of check.excursions) {
     const near = '';
     terms.push({
+      id: termId('deviation', e.at),
       kind: 'deviation',
       coef: e.antipad || e.shallow || e.viaLead || !(share > 0) ? 0 : e.dA / share,
       text: deviationText(e, near),
@@ -922,10 +1007,12 @@ function termsOf(check: Omit<NetCheck, 'terms' | 'score' | 'status' | 'rW' | 'de
   for (const hop of check.hops) {
     if (hop.grade === 'ok') continue;
     const place = hop.near ? ` near ${hop.near}` : '';
+    const lead = hop.leadArea !== undefined ? `; the walk to it encloses ${hop.leadArea.toFixed(1)} mm² (9h² or more)` : '';
     terms.push({
+      id: termId('transition', hop.at),
       kind: 'transition',
-      coef: hop.grade === 'flag' ? 0.5 : 0.1,
-      text: `Return via ${hop.distance.toFixed(1)} mm from the signal via${place}`,
+      coef: hop.grade === 'flag' ? GRADE_COEF.flag : GRADE_COEF.note,
+      text: `Return via ${hop.distance.toFixed(1)} mm from the signal via${place}${lead}`,
       fix: `add a GND via within ~${aim} mm`,
       at: hop.at,
       grade: hop.grade,
@@ -935,8 +1022,9 @@ function termsOf(check: Omit<NetCheck, 'terms' | 'score' | 'status' | 'rW' | 'de
     if (c.grade === 'ok' || c.grade === 'unknown') continue;
     const flagged = c.grade === 'flag';
     terms.push({
+      id: termId(`closure-${c.kind}`, c.at),
       kind: 'closure',
-      coef: flagged ? 0.5 : 0.1,
+      coef: flagged ? GRADE_COEF.flag : GRADE_COEF.note,
       supply: c.kind === 'vdd',
       text: c.text,
       fix: c.kind === 'gnd' ? `add a GND via within ~${aim} mm of ${check.driver}` : `add a decap within ~${aim} mm of ${check.driver}`,
@@ -951,7 +1039,7 @@ function active(terms: Term[], drive: DriveType): Term[] {
   return terms.filter((t) => t.coef > 0 && !(t.supply && drive === 'open-drain'));
 }
 
-function scored(terms: Term[], w: number, drive: DriveType): { P: number; score: number; lines: PointLine[] } {
+function scored(terms: Term[], w: number, drive: DriveType): { P: number; score: number; lines: PointLine[]; use: Term[]; points: number[] } {
   const use = active(terms, drive);
   const ps = use.map((t) => t.coef * w);
   const P = ps.reduce((s, p) => s + p, 0);
@@ -969,7 +1057,7 @@ function scored(terms: Term[], w: number, drive: DriveType): { P: number; score:
   const lines = use.map((t, i) => ({ points: floors[i], text: t.text, fix: t.fix, at: t.at }))
     .filter((l) => l.points > 0)
     .sort((a, b) => b.points - a.points);
-  return { P, score, lines };
+  return { P, score, lines, use, points: floors };
 }
 
 function finish(check: Omit<NetCheck, 'score' | 'status' | 'rW' | 'deviation'>): NetCheck {
@@ -984,8 +1072,7 @@ function finish(check: Omit<NetCheck, 'score' | 'status' | 'rW' | 'deviation'>):
  */
 function driverPinAt(board: Board, net: string, driver: string | undefined): Pt | undefined {
   if (!driver) return undefined;
-  const comp = board.components.find((c) => c.designator === driver);
-  return comp && board.pads.find((p) => p.componentId === comp.id && sameNet(p.net, net))?.at;
+  return driverEntry(board, driver, net)?.pad.at;
 }
 
 export function checkReturn(board: Board, analysis: Analysis, props: CheckProps): NetCheck {
@@ -1000,7 +1087,8 @@ export function checkReturn(board: Board, analysis: Analysis, props: CheckProps)
   const segs = forwardSegs(analysis.chains);
   const supplyUnknown = (analysis.findings ?? []).some((f) => f.kind === 'driver-loop' && f.message.includes('supply loop unknown'));
   const hops = hopsOf(board, analysis.net, analysis.returnPath.transitions, built.samples, h, pinAt, closureAt, analysis.findings);
-  const closures = closuresOf(board, analysis.net, props.driver, built.samples, length, supplyUnknown, closureAt);
+  const closures = closuresOf(board, analysis.net, props.driver, built.samples, length, supplyUnknown, closureAt, props.supplyPin);
+  leadRule(hops, built.excursions, h);
   const kept = keptTraces(analysis.returnPath.traces, built.excursions, built.errors, segs, h);
   const sumA = built.excursions.reduce((s, e) => s + (e.antipad || e.shallow || e.viaLead ? 0 : e.dA), 0);
   const r = length > 0 && h > 0 ? sumA / (length * h) : 0;
@@ -1030,7 +1118,128 @@ export function checkReturn(board: Board, analysis: Analysis, props: CheckProps)
     const near = e ? nearPart(board, e.at) : '';
     return e ? { ...t, text: deviationText(e, near) } : t;
   });
-  return finish({ ...partial, terms });
+  const { graded, extra } = gradeFindings(analysis.findings ?? [], { ...partial, terms }, props.drive);
+  return finish({ ...partial, terms: [...terms, ...extra], graded });
+}
+
+/**
+ * A via lead (the walk from the signal via to the ground via it hops through) is scored as the
+ * hop, not as a deviation. When that walk encloses 9h² or more, the solver calls it a detour
+ * over 9h², so the hop is at least a note.
+ */
+function leadRule(hops: CheckHop[], excursions: CheckExcursion[], h: number): void {
+  const limit = 9 * h * h;
+  for (const e of excursions) {
+    if (!e.viaLead || e.antipad || e.shallow || !(e.dA >= limit) || !hops.length) continue;
+    const hop = hops.reduce((a, b) => (leadDist(e, a.at) <= leadDist(e, b.at) ? a : b));
+    hop.leadArea = Math.max(hop.leadArea ?? 0, e.dA);
+    if (hop.grade === 'ok') hop.grade = 'note';
+  }
+}
+
+function leadDist(e: CheckExcursion, at: Pt): number {
+  let d = dist(e.at, at);
+  for (const p of e.returnPts) d = Math.min(d, dist(p, at));
+  return d;
+}
+
+const severityOf = (g: Grade): Severity3 => (g === 'flag' ? 'error' : g === 'note' ? 'warning' : 'info');
+const LOOP_KINDS = /^(return-detour|minor-cut|minor|flagged|slot-crossing|split-crossing|off-reference|no-reference|return-path|band-coverage)$/;
+const VIA_KINDS = /^(via-return|return-via|stitching-via|via-no-reference)$/;
+const DRIVER_KINDS = /^(driver-loop|loop-closure|decap|supply|ground|pin)$/;
+/** How far from a finding a check item may be and still be the same copper, mm. */
+const MATCH_MM = 3;
+
+/**
+ * Each solver finding is scored by the check item on the same copper: an excursion (or the hop,
+ * for a via lead), a hop, or a driver closure. Its severity becomes that item's grade. A finding
+ * with no such item gets a term of its own: error 0.5, warning 0.1, info 0 (× w).
+ */
+function gradeFindings(findings: Analysis['findings'], check: Pick<NetCheck, 'excursions' | 'hops' | 'closures' | 'h' | 'length' | 'kept'> & { terms: Term[] }, drive: DriveType): { graded: GradedFinding[]; extra: Term[] } {
+  const graded: GradedFinding[] = [];
+  const extra: Term[] = [];
+  const termOf = (id: string) => check.terms.find((t) => t.id === id);
+  const viaTerm = (at: Pt) => {
+    const hop = check.hops.filter((x) => dist(x.at, at) <= MATCH_MM + 2).sort((a, b) => dist(a.at, at) - dist(b.at, at))[0];
+    return hop ? { id: termId('transition', hop.at), grade: hop.grade } : undefined;
+  };
+  for (const f of findings) {
+    const base = { kind: f.kind, message: f.message, at: f.at, solverSeverity: f.severity };
+    let hit: { id: string; grade: Grade; why?: string } | undefined;
+    if (LOOP_KINDS.test(f.kind)) {
+      const e = check.excursions.filter((x) => leadDist(x, f.at) <= MATCH_MM).sort((a, b) => leadDist(a, f.at) - leadDist(b, f.at))[0];
+      if (e?.viaLead) {
+        const v = viaTerm(e.at);
+        hit = v ? { ...v, why: v.grade === 'ok' ? 'the walk to the return via is scored as the hop, graded ok' : undefined } : { id: termId('deviation', e.at), grade: 'ok', why: 'walk to a return via that closes the loop at the driver' };
+      }
+      else if (e) {
+        const t = termOf(termId('deviation', e.at));
+        const charged = !!t && t.coef > 0;
+        hit = { id: termId('deviation', e.at), grade: charged ? (e.grade === 'minor' ? 'ok' : e.grade) : 'ok', why: charged ? undefined : e.antipad ? 'only steps round a via antipad' : e.shallow ? 'stays within 1 mm of the trace, under 2.5 mm²' : 'no extra loop area' };
+      }
+      else if (check.kept.some((t) => t.pts.some((q, k) => k > 0 && distPointSeg(f.at, t.pts[k - 1], q) <= 1))) {
+        // The drawn return runs here and the check measured no excursion: no extra loop to charge.
+        hit = { id: termId('measured', f.at), grade: 'ok', why: 'the drawn return runs here with no measurable extra loop' };
+      }
+    }
+    else if (VIA_KINDS.test(f.kind)) {
+      const v = viaTerm(f.at);
+      if (v) hit = { ...v, why: v.grade === 'ok' ? 'return via within the hop limit' : undefined };
+    }
+    else if (DRIVER_KINDS.test(f.kind) && check.closures.length) {
+      const supply = /supply|decap|rising/i.test(f.message);
+      const c = check.closures.find((x) => x.kind === (supply ? 'vdd' : 'gnd'));
+      const open = supply && drive === 'open-drain';
+      hit = c
+        ? {
+            id: termId(`closure-${c.kind}`, c.at),
+            grade: open ? 'ok' : c.grade,
+            why: open ? 'open-drain: the supply loop does not carry this edge' : c.grade === 'unknown' ? 'not known from the board' : c.grade === 'ok' ? 'closure within the limit' : undefined,
+          }
+        : { id: termId(supply ? 'closure-vdd' : 'closure-gnd', f.at), grade: 'unknown', why: supply ? 'no supply pin found for the driver: pass supplyPin to grade this loop' : 'no driver ground closure graded' };
+    }
+    if (hit) {
+      const g = hit.grade === 'unknown' ? 'ok' : hit.grade;
+      graded.push({ ...base, severity: severityOf(g), term: hit.id, ...(g === 'ok' && hit.why ? { why: hit.why } : {}) });
+      continue;
+    }
+    const grade: Grade = f.severity === 'error' ? 'flag' : f.severity === 'warn' ? 'note' : 'ok';
+    const id = termId(`finding-${f.kind}`, f.at);
+    if (grade !== 'ok' && !extra.some((t) => t.id === id))
+      extra.push({ id, kind: 'finding', coef: GRADE_COEF[grade], text: f.message, fix: 'see the finding', at: f.at, grade });
+    graded.push({ ...base, severity: severityOf(grade), ...(grade !== 'ok' ? { term: id } : { why: 'information only' }) });
+  }
+  return { graded, extra };
+}
+
+/** How the score was reached: every term with its points, and every finding with the term that scores it. */
+export function breakdownOf(check: NetCheck): ScoreBreakdown {
+  const { P, score, use, points } = scored(check.terms, check.w, check.drive);
+  const graded = check.graded ?? [];
+  const deductions: BreakdownDeduction[] = use.map((t, i) => ({
+    id: t.id ?? termId(t.kind, t.at),
+    kind: t.kind,
+    grade: t.grade,
+    severity: severityOf(t.grade),
+    coef: t.coef,
+    penalty: t.coef * check.w,
+    points: points[i],
+    text: t.text,
+    fix: t.fix,
+    at: t.at,
+    findings: graded.map((f, k) => (f.term && f.term === t.id ? k : -1)).filter((k) => k >= 0),
+  }));
+  const findings = graded.map((f, k) => {
+    const d = deductions.find((x) => x.findings.includes(k));
+    const shared = d && d.findings[0] !== k ? `same copper as an earlier finding: ${d.id} is counted once` : undefined;
+    const why = shared ?? f.why ?? (!d && f.term ? (check.drive === 'open-drain' && /closure-vdd/.test(f.term) ? 'open-drain: the supply loop does not carry this edge' : 'graded ok') : undefined);
+    return { ...f, ...(why ? { why } : {}), points: d && d.findings[0] === k ? d.points : 0 };
+  });
+  const notScored = [
+    ...check.terms.filter((t) => !use.includes(t)).map((t) => ({ text: t.text, at: t.at, why: t.coef === 0 ? 'no penalty (shallow, antipad or via lead)' : 'open-drain: supply loop not used' })),
+    ...check.errors.map((e) => ({ text: 'Return runs outside ±h and is not an excursion', at: e.at, why: 'solver error, not a design finding' })),
+  ];
+  return { formula: SCORE_FORMULA, start: 100, edge: check.edge, drive: check.drive, weight: check.w, penalty: P, deductions, findings, notScored, score, status: statusOf(score) };
 }
 
 /** Keeps the worse driver end as the net's score, and names the other end beside it. */
@@ -1154,6 +1363,7 @@ export function assignChokes(board: Board, checks: NetCheck[]): NetCheck[] {
     for (const k of mine) {
       const others = k.nets.filter((n) => n !== c.net);
       terms.push({
+        id: termId('choke', k.at),
         kind: 'choke',
         coef: 0.2,
         text: `Shares a narrow spot with ${others.join(', ')}`,
@@ -1177,6 +1387,7 @@ export function dropCheck(checks: NetCheck[], net: string): NetCheck[] {
     const terms = c.terms.filter((t) => t.kind !== 'choke');
     for (const k of mine) {
       terms.push({
+        id: termId('choke', k.at),
         kind: 'choke',
         coef: 0.2,
         text: `Shares a narrow spot with ${k.nets.filter((n) => n !== c.net).join(', ')}`,
@@ -1234,7 +1445,7 @@ export function findingsOf(check: NetCheck): FindingLine[] {
     });
   }
   for (const e of check.errors) {
-    out.push({ type: 'solver error', at: e.at, value: `${e.pts.length} points`, grade: 'flag', text: 'Return runs outside ±h and is not an excursion' });
+    out.push({ type: 'solver error', at: e.at, value: `${e.pts.length} points`, grade: 'unknown', text: 'Return runs outside ±h and is not an excursion (solver error, not scored)' });
   }
   for (const k of check.chokes) {
     out.push({
@@ -1280,8 +1491,12 @@ export function viewOf(checks: NetCheck[]): CheckView {
       points: pointsOf(c),
       findings: findingsOf(c),
       also: c.also,
+      ...(c.checkedAt ? { checkedAt: c.checkedAt } : {}),
     }));
-  return { header, score, status, rows };
+  const designs = new Set(checks.map((c) => c.design?.hash));
+  const latest = checks.map((c) => c.checkedAt).filter((x): x is string => !!x).sort().pop();
+  const run = designs.size === 1 && checks[0]?.design && latest ? { at: latest, design: checks[0].design } : undefined;
+  return { header, score, status, rows, ...(run ? { run } : {}) };
 }
 
 /** The lines under a net in the text report: the deductions, then each finding. */
