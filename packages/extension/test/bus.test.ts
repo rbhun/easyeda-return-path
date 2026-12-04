@@ -76,6 +76,10 @@ test('public bus HF run via publishPublic returns structured findings, log paths
 	assert.ok(Array.isArray(scoring.findings) && scoring.findings.length > 0);
 	if (reply.hf.score < 100) assert.ok(scoring.deductions.length > 0, 'a score under 100 names its deductions');
 	for (const d of scoring.deductions) assert.ok(d.points > 0 && d.text && d.fix && Number.isFinite(d.at.x));
+	// Fixes are tried below Good only; each one raises the score it was measured from.
+	assert.ok(Array.isArray(reply.hf.fixes));
+	if (reply.hf.score >= 90) assert.deepEqual(reply.hf.fixes, []);
+	for (const f of reply.hf.fixes) assert.ok(f.score > f.from && f.text && Number.isFinite(f.at.x));
 	assert.equal(reply.findings.length, expected.length);
 	assert.match(reply.summary, /^CLK: \d+ finding\(s\), \d+ overlay marker\(s\)\.$/);
 	assert.ok(reply.hf.markers > 0 && mock.markers.length === reply.hf.markers);

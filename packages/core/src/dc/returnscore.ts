@@ -60,7 +60,7 @@ export interface SupplyLoop {
   assessed: boolean;
   reason?: string;
   /** Where the return leaves the route or changes layer far from it, worst first; `p` is its penalty. */
-  deviations: { kind: 'deviation' | 'transition'; p: number; text: string; fix: string; at: Pt }[];
+  deviations: { kind: 'deviation' | 'transition' | 'unreached'; p: number; text: string; fix: string; at: Pt }[];
 }
 
 export interface SharedReturn {
@@ -218,10 +218,10 @@ export function* supplyLoopsSteps(board: Board, dc: DcResult): Steps<SupplyLoop[
       const an: Analysis = yield* analyzeNetSteps(board, net, { drivers });
       const ck = checkReturn(board, an, { driver: drivers[0], edge: 'slow', drive: 'open-drain' });
       const deviations = ck.terms
-        .filter((t) => t.kind === 'deviation' || t.kind === 'transition')
+        .filter((t) => t.kind === 'deviation' || t.kind === 'transition' || t.kind === 'unreached')
         .filter((t) => t.coef > 0)
         .sort((x, y) => y.coef - x.coef)
-        .map((t) => ({ kind: t.kind as 'deviation' | 'transition', p: t.coef * EDGE_WEIGHT.slow, text: t.text.replace('signal via', 'rail via'), fix: t.fix, at: t.at }));
+        .map((t) => ({ kind: t.kind as 'deviation' | 'transition' | 'unreached', p: t.coef * EDGE_WEIGHT.slow, text: t.text.replace('signal via', 'rail via'), fix: t.fix, at: t.at }));
       const extraAreaMm2 = ck.excursions.reduce((sum, e) => sum + (e.antipad || e.shallow || e.viaLead ? 0 : e.dA), 0);
       out.push({ net, lengthMm: ck.length || lengthMm, r: ck.r, extraAreaMm2, assessed: true, deviations });
     } catch (e) {

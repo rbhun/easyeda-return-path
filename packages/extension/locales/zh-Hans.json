@@ -158,5 +158,6 @@
 	"${1} nets. Scores only ranks them with a coarser grid and no overlay; that is the faster check. Trace on a score in the panel then draws one net. A full check solves each return path as usual (up to 60 s each) and draws the last one.": "${1} 个网络。仅评分用更粗的网格排序且不画叠加层，这是更快的检查。之后可在面板的评分上点 Trace 绘制一条。完整检查按通常方式求解每条回流路径（每个最多 60 秒）并绘制最后一条。",
 	"Scores only (faster, coarser grid, no overlay)": "仅评分（更快、更粗网格、无叠加层）",
 	"Full check (usual solver, overlay on the last net)": "完整检查（通常求解，在最后一条网络上绘制叠加层）",
-	"Return score ${1}/100 (${2}): ground offsets between parts that share signals, the supply route's loop, and the drop along the returns of nets checked for HF.": "回流评分 ${1}/100（${2}）：共享信号的器件之间的地电位差、电源走线的回路，以及做过 HF 检查的网络回流路径上的压降。"
+	"Return score ${1}/100 (${2}): ground offsets between parts that share signals, the supply route's loop, and the drop along the returns of nets checked for HF.": "回流评分 ${1}/100（${2}）：共享信号的器件之间的地电位差、电源走线的回路，以及做过 HF 检查的网络回流路径上的压降。",
+	"Trying fixes": "尝试修复"
 }

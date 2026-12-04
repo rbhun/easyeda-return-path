@@ -12,7 +12,7 @@ import type { Steps } from './budget.js';
 import { isGroundNet, returnPads } from './dc/rails.js';
 import { cellCentre, fillPaths, fillTrack, inGrid, supercover, type Grid } from './dc/raster.js';
 import { guessDrivers, isPassive } from './driver.js';
-import { dist, distPointSeg, distToPaths, pointInPaths, Polyline } from './geom.js';
+import { dist, distPointSeg, distToPaths, pointInPaths, Polyline, union } from './geom.js';
 import { sameNet } from './nets.js';
 import type { LayerCopper } from './refcopper.js';
 import { MULTI_LAYER, type Board, type Pad, type Path, type Paths, type Pt, type Track } from './types.js';
@@ -73,6 +73,11 @@ export interface CostReport {
   notes: { severity: 'ok' | 'warn' | 'error'; kind: string; message: string; at: Pt }[];
   /** Ground via the return leaves the reference through, when one was chosen. */
   closureAt?: Pt;
+  /**
+   * Stretches of the trace the return could not reach: the ground copper the return is on does not
+   * join them (separate islands, no copper near the far end). Each runs from the last point reached.
+   */
+  unreached: { pts: Path; lengthMm: number }[];
 }
 
 interface GLayer {
@@ -435,7 +440,9 @@ function copperPaths(board: Board, ref: Map<number, LayerCopper>, layer: number,
   const pours = board.pours.filter((p) => p.layer === layer && nets.has(p.net));
   // A pour whose stored fill was dropped is rebuilt into the reference copper. Use that
   // whenever any pour of these nets has no fill, so a rebuilt sheet is not skipped.
-  if (pours.length && pours.every((p) => p.poured?.length)) return pours.flatMap((p) => p.poured ?? []);
+  // The stored fills are merged first: the raster fills even-odd, so where two pours overlapped
+  // (a second GND pour over the main one) the overlap was a hole the return could not cross.
+  if (pours.length && pours.every((p) => p.poured?.length)) return pours.length > 1 ? union(...pours.map((p) => p.poured!)) : pours[0].poured!;
   const parts: Paths = [];
   for (const n of nets) {
     const c = ref.get(layer)?.byNet.get(n);
@@ -680,8 +687,34 @@ function collapseTightHairpinsOnce<T extends Pt>(
  * (along the copper; to `prefer` when it is an end), then every other end from the junction
  * where it leaves the part already listed. Each branch starts at a vertex of an earlier one.
  */
-function traceBranches(tracks: Track[], from: Pt, prefer?: Pt): Pt[][] {
+function traceBranches(given: Track[], from: Pt, prefer?: Pt): Pt[][] {
   const key = (p: Pt) => `${Math.round(p.x * 50)},${Math.round(p.y * 50)}`;
+  // A track whose end lands part-way along another (a T onto the middle of a segment) joins it
+  // there: split the run at that point, or the branch is cut off from the tree and never traced.
+  const tracks: Track[] = [];
+  const trackEnds = given.flatMap((o, i) => [{ p: o.a, i, layer: o.layer }, { p: o.b, i, layer: o.layer }]);
+  for (const [ti, t] of given.entries()) {
+    const tol = Math.max(0.02, t.width / 2);
+    const x0 = Math.min(t.a.x, t.b.x) - tol;
+    const x1 = Math.max(t.a.x, t.b.x) + tol;
+    const y0 = Math.min(t.a.y, t.b.y) - tol;
+    const y1 = Math.max(t.a.y, t.b.y) + tol;
+    const len2 = (t.b.x - t.a.x) ** 2 + (t.b.y - t.a.y) ** 2;
+    const cuts: { s: number; p: Pt }[] = [];
+    for (const { p, i, layer } of trackEnds) {
+      // On the same layer only: an end over a track on another layer crosses it, without a via it does not join.
+      if (i === ti || layer !== t.layer || len2 < 1e-9 || p.x < x0 || p.x > x1 || p.y < y0 || p.y > y1) continue;
+      if (distPointSeg(p, t.a, t.b) > tol || dist(p, t.a) <= 0.02 || dist(p, t.b) <= 0.02) continue;
+      cuts.push({ s: ((p.x - t.a.x) * (t.b.x - t.a.x) + (p.y - t.a.y) * (t.b.y - t.a.y)) / len2, p });
+    }
+    cuts.sort((u, v) => u.s - v.s);
+    let a = t.a;
+    for (const c of cuts) {
+      if (dist(c.p, a) > 0.02) tracks.push({ ...t, a, b: c.p });
+      a = c.p;
+    }
+    tracks.push({ ...t, a, b: t.b });
+  }
   const pos = new Map<string, Pt>();
   const adj = new Map<string, { to: string; len: number }[]>();
   for (const t of tracks) {
@@ -1070,6 +1103,12 @@ export function* solveReturnCost(board: Board, signal: string, ref: Map<number, 
   };
 
   let raw: Raw[] = [];
+  const unreached: CostReport['unreached'] = [];
+  const miss = (pts: Pt[]) => {
+    let len = 0;
+    for (let i = 1; i < pts.length; i++) len += dist(pts[i - 1], pts[i]);
+    if (len > cell) unreached.push({ pts: pts.map((p) => ({ x: p.x, y: p.y })), lengthMm: len });
+  };
   const raws: Raw[][] = [];
   let frontier = starts;
   // Where the return was at each vertex it reached: a later branch starts from its junction.
@@ -1097,7 +1136,11 @@ export function* solveReturnCost(board: Board, signal: string, ref: Map<number, 
   if (bi > 0) {
     let best: (typeof passed)[number] | undefined;
     for (const q of passed) if (!best || dist(q.at, waypoints[0]) < dist(best.at, waypoints[0])) best = q;
-    if (!best || dist(best.at, waypoints[0]) > 2) continue;
+    // The junction was never reached, so neither is this branch.
+    if (!best || dist(best.at, waypoints[0]) > 2) {
+      miss(waypoints);
+      continue;
+    }
     frontier = best.frontier;
     raw = [];
   }
@@ -1272,9 +1315,17 @@ export function* solveReturnCost(board: Board, signal: string, ref: Map<number, 
     frontier = [hit];
     passed.push({ at: wp, frontier });
   }
+  // A stop the search could not reach is skipped; the next one may be reached round a gap. When the
+  // branch ends before its last stop, the rest of it has no return on this ground.
+  if (reached < waypoints.length - 1) miss(waypoints.slice(reached));
   if (raw.length > 1) raws.push(raw);
-  else if (bi === 0) return null;
   }
+  const unreachedNote = (): CostReport['notes'] =>
+    unreached.length
+      ? [{ severity: 'error', kind: 'return-path', message: `${signal}: the ground copper does not join the two ends under ${unreached.reduce((s, u) => s + u.lengthMm, 0).toFixed(1)} mm of the trace, so no return is drawn there`, at: unreached[0].pts[0] }]
+      : [];
+  // Not even the start was reached: nothing is drawn, and the whole trace is unreached.
+  if (!raws.length) return { traces: [], marks: [], vias: [], length: 0, notes: unreachedNote(), unreached };
   const drawns: ReturnType<typeof post>[] = [];
   for (const [ri, raw] of raws.entries()) {
   // A later stop can sit in a dead-end pocket of the pour. The search is then forced in and back
@@ -1397,7 +1448,8 @@ export function* solveReturnCost(board: Board, signal: string, ref: Map<number, 
   }
   }
   if (run && run.pts.length > 1) traces.push({ layer: run.layer, signalLayer: layerOf(run.pts[0]), pts: straighten(run.pts, cell * 0.6), ...(run.detour ? { detour: true } : {}) });
-  return { traces, marks: drawn.marks, vias: drawn.vias, length, notes, ...(closurePick.at ? { closureAt: closurePick.at } : {}) };
+  notes.push(...unreachedNote());
+  return { traces, marks: drawn.marks, vias: drawn.vias, length, notes, unreached, ...(closurePick.at ? { closureAt: closurePick.at } : {}) };
 }
 
 /**

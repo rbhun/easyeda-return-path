@@ -2,6 +2,22 @@
 
 Every change raises the patch number (`0.1.x`) and adds an entry here, newest first. The major and minor numbers change only when the owner declares a milestone; that entry's heading then ends with `- Milestone: <name>`. One version covers the whole repository: `packages/extension/extension.json` and every workspace `package.json` carry it, and the `.eext` file name includes it. `npm run check:version` checks this, and CI checks on pull requests that only the patch number went up (unless a milestone is declared).
 
+## [0.1.127] - 2026-12-04
+
+A return that could not reach the far end cost nothing, and a lower score did not say what would raise it.
+
+- **No return is now a deduction.** Where the ground copper under the trace does not join the driver's end (separate islands, or ground that stops short), the solver skipped the stretch it could not reach and the score lost nothing: two islands scored 67, like a solid plane, while the same islands joined by a narrow bridge scored 6. The stretch is now recorded (`unreached` on the return path and the check, a `no return` finding, an error note) and costs points in proportion to its share of the trace (2 islands: 5). When the part at either end has no ground pin (a connector), the loop closes off the board: the stretch is reported as unknown and costs nothing.
+- **Fixes with their worth.** For a net below Good, each of its three largest deductions gets a fix tried on a copy of the board, and the net is solved and scored again (core `fixGains`; the extension's HF run, `hf.fixes` over the bridge, and the CLI audit, `--no-fixes` to skip). The report then lists, for example, `Fix: add a GND via at (12.1, -38.4), 1.4 mm from the signal via at (12.1, -39.8) → 70/100 (+35)`, and the score with all of them. Two kinds of fix:
+  - a ground via beside a signal via whose return walks to a far one, placed clear of every other net's tracks, vias and pads and in ground copper on at least two layers;
+  - the ground copper under (or beside) the trace closed where the return detours round a cut, naming the tracks on that layer to move (four at most; more is a re-route, not a fix).
+  The fix is made in the ground net whose copper is there, not the first ground-like net on the layer (a 48V_PGND pour beside GND).
+- **Detours next to a via hop were excused.** The walk from a signal via to its ground via is free for its first few millimetres (the hop is graded on its own), but a detour that only shared the hop's stretch of return went free with it however far away it was: a 7.5 mm² detour round SWO 9 mm from BOOT's hop, and a drop to the Bottom pour at a cut in INT's plane. Past the hop's reach every extra loop is now charged, not only a run under the trace.
+- **Solver fixes:**
+  - A track whose end lands part-way along another, or misses the other's end by 20–130 µm, was not joined to it, so that branch of the trace was left out of the return solve. Tracks are now split where another track's end lands on them (on the same layer).
+  - Two pours of one ground net that overlapped left a hole where they overlapped: the solver filled the pours' stored fills together even-odd. They are merged first.
+- **On the 4-layer board:** SWO 70 → 35 (a 22 mm² detour round a 3V3 cut at BOOT's via; a GND via beside it takes it to 70), INT 91 → 59 (Inner2 under it is cut by four traces; moved, 91), BOOT 56 → 63, NRST 91 → 95, SDA 72 → 63, SCL 76 → 70, RAD_CTS 47 → 41, RAD_SPARE 38 → 33, RAD_SYNC 39 → 37. LNK_P2 has an unreached stretch to D5, unknown because its driver XLR1 has no ground pin, and stays 100. The real-board floors for SWO and INT are lowered to what the copper gives, with the reason.
+- **Tests:** new `unreached.test.ts` (islands, ground short of the far end, a groundless connector at either end, a branch over a separate island) and `fixgain.test.ts` (overlapping pours of one net, the island fix and its score, no fixes for a Good net, a ground via placed clear of other copper on a 4-layer board), and a real-board test that SWO's via fix and INT's copper fix are worth what they say. The unreached, T-junction and overlap fixes were each checked to fail with the fix undone.
+
 ## [0.1.126] - 2026-12-04
 
 The DC check is scored on the return, not on the drop: this is a return-path tool, and the drop is a pass/fail against the rail's tolerance.

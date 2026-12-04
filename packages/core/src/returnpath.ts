@@ -63,6 +63,8 @@ export interface ReturnPath {
   length: number;
   /** Ground via the solved return leaves the reference through. */
   closureAt?: Pt;
+  /** Stretches of the trace with no return on the ground copper (it does not join them to the driver end). */
+  unreached?: { pts: Path; lengthMm: number }[];
 }
 
 export interface DriverOptions {
@@ -255,5 +257,9 @@ export function* buildReturnPath(board: Board, net: string, chains: ChainResult[
     jumps.push({ kind: 'supply', from: supplyPad.at, to: loop.supplyPin.at, label: component.designator, distance: supplyMm, severity });
     findings.push({ severity, kind: 'driver-loop', message: `${first}; the ${other} edge through decap ${component.designator} into ${d} pad ${loop.supplyPin.number} (${supplyNet}), ${supplyMm.toFixed(2)} mm from the supply pin`, at });
   }
-  return { traces, jumps, drivers, marks, transitions, length: solved?.length ?? 0, ...(solved?.closureAt ? { closureAt: solved.closureAt } : {}) };
+  return {
+    traces, jumps, drivers, marks, transitions, length: solved?.length ?? 0,
+    ...(solved?.closureAt ? { closureAt: solved.closureAt } : {}),
+    ...(solved?.unreached.length ? { unreached: solved.unreached } : {}),
+  };
 }

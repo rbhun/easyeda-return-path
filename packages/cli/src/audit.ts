@@ -8,12 +8,14 @@
 // Drivers are picked by core's pickDrivers and each net is scored by scoreNet, as the extension
 // does. --chokes (on by default with --all; --no-chokes turns it off) then runs assignChokes over
 // every net checked, as the extension does over its saved checks, and prints the score without the
-// choke deductions beside it.
+// choke deductions beside it. For a net below Good, each of its largest deductions gets a fix tried
+// on a copy of the board (core fixGains, as the extension does) and the score with it is printed;
+// --no-fixes skips that.
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parseArgs } from 'node:util';
 import { Resvg } from '@resvg/resvg-js';
-import { assignChokes, chokeBreakdown, guessDrive, guessEdge, hfCandidates, isGroundNet, MULTI_LAYER, pickDrivers, pointsOf, resolveNet, scoreNet, type Analysis, type Board, type NetCheck, type Paths, type Pt } from '@returnpath/core';
+import { assignChokes, chokeBreakdown, fixGains, guessDrive, guessEdge, hfCandidates, isGroundNet, MULTI_LAYER, pickDrivers, pointsOf, resolveNet, scoreNet, type Analysis, type Board, type NetCheck, type Paths, type Pt } from '@returnpath/core';
 import { loadBoard } from './easyeda/load.js';
 
 const { values, positionals } = parseArgs({
@@ -28,11 +30,12 @@ const { values, positionals } = parseArgs({
     json: { type: 'boolean' },
     chokes: { type: 'boolean' },
     'no-chokes': { type: 'boolean' },
+    'no-fixes': { type: 'boolean' },
   },
 });
 const file = positionals[0];
 if (!file) {
-  console.error('usage: audit <board> (--net A,B | --all) [--driver U1] [--chokes | --no-chokes] [--out dir]');
+  console.error('usage: audit <board> (--net A,B | --all) [--driver U1] [--chokes | --no-chokes] [--no-fixes] [--out dir]');
   process.exit(1);
 }
 const board = loadBoard(file);
@@ -132,7 +135,11 @@ for (const net of nets) {
   if (pick.rejected) console.error(`${net}: --driver ${pick.rejected.join(',')} has no pad on the net; using ${pick.drivers.join(',') || 'none'} (${pick.source})`);
   const t0 = Date.now();
   try {
-    const { analysis: an, check } = scoreNet(board, net, { drivers: pick.drivers, edge: guessEdge(net), drive: guessDrive(board, net) }, {}, { timeBudgetMs: 120_000 });
+    const props = { drivers: pick.drivers, edge: guessEdge(net), drive: guessDrive(board, net) };
+    const scored = scoreNet(board, net, props, {}, { timeBudgetMs: 120_000 });
+    const { analysis: an } = scored;
+    const fixes = values['no-fixes'] ? [] : fixGains(board, net, props, scored, {}, {}, { timeBudgetMs: 600_000 });
+    const check = fixes.length ? { ...scored.check, fixes } : scored.check;
     solved.push({ net, drivers: pick.drivers, source: pick.source, an, check, ms: Date.now() - t0 });
   } catch (e) {
     console.log(`${net}\tERROR ${(e as Error).message}`);
@@ -149,8 +156,9 @@ for (const { net, drivers, source, an, check, ms } of solved) {
   const layersUsed = [...new Set(an.returnPath.traces.map((t) => t.layer))].join('/');
   const k = chokeBreakdown(check);
   const alone = k.chokePoints.length ? ` (${k.scoreWithoutChokes} without chokes)` : '';
-  console.log(`${net}\t${check.score}${alone}\tdriver ${drivers.join(',') || '-'} (${source})\ttraces ${an.returnPath.traces.length}\tlayers ${layersUsed}\tvias ${an.returnPath.transitions.length}\t${ms}ms\t${points}`);
-  rows.push({ net, score: check.score, ...k, drivers, driverSource: source, points: pointsOf(check), traces: an.returnPath.traces.map((t) => ({ layer: t.layer, detour: !!t.detour, pts: t.pts.length, from: t.pts[0], to: t.pts[t.pts.length - 1] })), transitions: an.returnPath.transitions });
+  const fixed = (check.fixes ?? []).map((f) => (f.kind === 'all' ? `all fixes → ${f.score}` : `${f.text} → ${f.score}`)).join('; ');
+  console.log(`${net}\t${check.score}${alone}\tdriver ${drivers.join(',') || '-'} (${source})\ttraces ${an.returnPath.traces.length}\tlayers ${layersUsed}\tvias ${an.returnPath.transitions.length}\t${ms}ms\t${points}${fixed ? `\tfixes: ${fixed}` : ''}`);
+  rows.push({ net, score: check.score, ...k, fixes: check.fixes ?? [], drivers, driverSource: source, points: pointsOf(check), traces: an.returnPath.traces.map((t) => ({ layer: t.layer, detour: !!t.detour, pts: t.pts.length, from: t.pts[0], to: t.pts[t.pts.length - 1] })), transitions: an.returnPath.transitions });
   const svg = render(board, an, check, points);
   const base = join(values.out!, net.replace(/\W+/g, '_'));
   writeFileSync(`${base}.svg`, svg);

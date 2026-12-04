@@ -10,7 +10,7 @@ import { existsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { guessDrive, guessEdge, hfCandidates, isGroundNet, MULTI_LAYER, pickDrivers, scoreNet, type Board } from '@returnpath/core';
+import { fixGains, guessDrive, guessEdge, hfCandidates, isGroundNet, MULTI_LAYER, pickDrivers, scoreNet, type Board } from '@returnpath/core';
 import { loadBoard } from '../src/easyeda/load.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -70,8 +70,10 @@ test('real board: nets the solver once drew or scored wrongly', { skip }, () => 
   const floor: Record<string, number> = {
     // Stays on Inner2 under its Inner trace instead of jumping to Top; only the via hops cost.
     SWDIO: 80,
-    // Two return vias about 3 mm from its signal vias and a small detour round RAD_CTS.
-    SWO: 65,
+    // Two return vias about 3 mm from its signal vias, a small detour round RAD_CTS, and at BOOT's
+    // via a 22 mm² detour round a 3V3 cut on the way to the GND via 3.2 mm off (it was hidden as
+    // part of the hop until 0.1.127). A GND via beside that signal via takes it back to 70.
+    SWO: 30,
     // C53 sits next to the codec's supply pin: no decap-distance deduction.
     MCLK: 95,
     // Unbroken now; the closure via the drawn return really starts from is 6.7 mm from U12's pin.
@@ -81,7 +83,9 @@ test('real board: nets the solver once drew or scored wrongly', { skip }, () => 
     RAD_PCM_OUT: 30,
     RAD_PCM_IN: 85,
     RAD_TX: 95,
-    INT: 90,
+    // Its Bottom trace crosses Inner2 cut by four other traces; at the RAD_PCM_OUT cut the return
+    // drops to the Bottom pour (4.3 mm² extra loop), hidden as part of R9's hop until 0.1.127.
+    INT: 55,
     // Inner2 under its Bottom stretch is cut by the RAD_PCM_OUT/RAD_SYNC traces: the return
     // runs coplanar in the Bottom pour beside it.
     TIMER: 35,
@@ -116,4 +120,22 @@ test('real board: nets with real problems are not let off', { skip }, () => {
   // Same copper, same score: they once scored 37 and 91.
   if (scores.RAD_PCM_OUT !== undefined && scores.RAD_SYNC !== undefined)
     assert.ok(Math.abs(scores.RAD_PCM_OUT - scores.RAD_SYNC) <= 15, `RAD_PCM_OUT ${scores.RAD_PCM_OUT} vs RAD_SYNC ${scores.RAD_SYNC}`);
+});
+
+test('real board: the fix a deduction names is worth what it says', { skip }, () => {
+  const board = loadBoard(file);
+  for (const [net, kind, min] of [
+    // The GND via beside BOOT's signal via.
+    ['SWO', 'via', 65],
+    // Inner2 under INT is cut by four traces; with them moved the plane is whole.
+    ['INT', 'copper', 85],
+  ] as const) {
+    const { drivers } = pickDrivers(board, net);
+    const props = { drivers, edge: guessEdge(net), drive: guessDrive(board, net) };
+    const base = scoreNet(board, net, props);
+    const fixes = fixGains(board, net, props, base);
+    const best = fixes.filter((f) => f.kind === kind).reduce((a, f) => Math.max(a, f.score), 0);
+    assert.ok(best >= min, `${net}: best ${kind} fix ${best} < ${min} (${fixes.map((f) => `${f.text} → ${f.score}`).join('; ')})`);
+    assert.ok(fixes.every((f) => f.score > base.check.score && f.from === base.check.score));
+  }
 });

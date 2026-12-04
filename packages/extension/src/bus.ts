@@ -101,6 +101,12 @@ export interface PublicHfResult {
 		/** The score without choke deductions: depends only on this net's copper and driver, as an offline run scores it. */
 		scoreWithoutChokes: number;
 	};
+	/**
+	 * For a net below Good: the fix for each of its largest deductions, made on a copy of the board,
+	 * and the score the net gets with it (`from` is the score it was measured from, before choke
+	 * deductions); the last entry, kind `all`, is all of them together. Empty when none helps.
+	 */
+	fixes?: { for: string; kind: 'via' | 'copper' | 'all'; text: string; at: Pt; score: number; from: number }[];
 }
 
 export interface PublicDcResult {

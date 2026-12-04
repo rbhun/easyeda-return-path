@@ -3,7 +3,7 @@
  * `headerMenus[*].menuItems[*].registerFn` in extension.json.
  * API guide: https://prodocs.easyeda.com/en/api/guide/
  */
-import { AnalysisAborted, analyzeNetSteps, assignChokes, buildDcSetup, chokeBreakdown, classifySignal, fallbackDriver, pickDrivers, loopHintsOf, parsePinRef, partsOnNet, scoreSolved, solveSets, findingsOf, pointsOf, CLOCK_KIND, dropCheck, formatHz, GENERIC, guessDrive, guessDrivers, guessEdge, guessRailGroup, hfApplicability, hfCandidates, netInfo, railInfo, reportLines, signalKindForProtocol, solveDcSteps, dcReturnScoreSteps, summariseSignal, traceStreamlines, uniqueNets, viewOf, withNet, withProps, DRAWN_STREAMS, FOCUS_STREAMS, focusInput, guessRails, padsOf, railLabel, railNetsOf, resolveDcInput, resolveNet, sameNet, type Board, type BoardInfo, type CheckView, type DcSetupInput, type Finding, type NetCheck, type NetInfo, type Pad, type SignalKind, type Tick } from '@returnpath/core';
+import { AnalysisAborted, analyzeNetSteps, assignChokes, fixGainsSteps, buildDcSetup, chokeBreakdown, classifySignal, fallbackDriver, pickDrivers, loopHintsOf, parsePinRef, partsOnNet, scoreSolved, solveSets, findingsOf, pointsOf, CLOCK_KIND, dropCheck, formatHz, GENERIC, guessDrive, guessDrivers, guessEdge, guessRailGroup, hfApplicability, hfCandidates, netInfo, railInfo, reportLines, signalKindForProtocol, solveDcSteps, dcReturnScoreSteps, summariseSignal, traceStreamlines, uniqueNets, viewOf, withNet, withProps, DRAWN_STREAMS, FOCUS_STREAMS, focusInput, guessRails, padsOf, railLabel, railNetsOf, resolveDcInput, resolveNet, sameNet, type Board, type BoardInfo, type CheckView, type DcSetupInput, type Finding, type NetCheck, type NetInfo, type Pad, type SignalKind, type Tick } from '@returnpath/core';
 import extensionConfig from '../extension.json' with { type: 'json' };
 import { boardInfo } from './board-info';
 import { disposePublicBus, initPublicBus, type ParsedDcRequest, type ParsedHfRequest, type PublicDcResult, type PublicHfResult, type PublicRunExecutor } from './bus';
@@ -532,7 +532,11 @@ async function executeHfAnalysis(
 	const solved = [];
 	for (const ds of solveSets(drivers))
 		solved.push({ drivers: ds, analysis: await solve(ds) });
-	const { analysis, check: checked } = scoreSolved(board, solved, { edge, drive, ...(loop ? { loop } : {}) });
+	const scored = scoreSolved(board, solved, { edge, drive, ...(loop ? { loop } : {}) });
+	const { analysis } = scored;
+	// What fixing the largest deductions would score, made on a copy of the board as core's fixGains does offline.
+	const fixes = await runSteps(fixGainsSteps(board, net, { drivers, edge, drive, ...(loop ? { loop } : {}) }, scored, opts.returnGridMm !== undefined ? { returnGridMm: opts.returnGridMm } : {}), { title: t('Trying fixes'), timeBudgetMs: opts.timeBudgetMs, percent: hfPercent() });
+	const checked = fixes.length ? { ...scored.check, fixes } : scored.check;
 	const all = assignChokes(board, [...readChecks().filter(c => !sameNet(c.net, net)), checked]);
 	await writeChecks(all);
 	const mine = all.find(c => sameNet(c.net, net)) ?? checked;
@@ -575,7 +579,7 @@ async function executeHfAnalysis(
 		known.receivers?.length && t('receivers ${1}', known.receivers.join(', ')),
 		known.notes,
 	].filter(Boolean).join('; ');
-	recordResult('hf', { drivers, stats: analysis.stats, findings: analysis.findings, markers: drawn.markers, returnLayers: drawn.returnLayers, boardWarnings: board.warnings, score: mine.score, status: mine.status, r: mine.r, rW: mine.rW });
+	recordResult('hf', { drivers, stats: analysis.stats, findings: analysis.findings, markers: drawn.markers, returnLayers: drawn.returnLayers, boardWarnings: board.warnings, score: mine.score, status: mine.status, r: mine.r, rW: mine.rW, fixes: mine.fixes ?? [] });
 	const detail = [
 		t('${1}: ${2} finding(s), ${3} overlay marker(s).', net, String(analysis.findings.length), String(drawn.markers)),
 		assumed ? `${signal.message} ${t('(Assumed from the net name; set the real speed in BoardInfo or HF check.)')}` : signal.message,
@@ -632,6 +636,7 @@ async function executeHfAnalysis(
 				// score on this net's own copper alone is the one an offline run of this net gives.
 				...chokeBreakdown(mine),
 			},
+			fixes: mine.fixes ?? [],
 		},
 		score,
 	};
