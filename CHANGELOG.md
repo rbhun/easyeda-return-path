@@ -2,6 +2,16 @@
 
 Every change raises the patch number (`0.1.x`) and adds an entry here, newest first. The major and minor numbers change only when the owner declares a milestone; that entry's heading then ends with `- Milestone: <name>`. One version covers the whole repository: `packages/extension/extension.json` and every workspace `package.json` carry it, and the `.eext` file name includes it. `npm run check:version` checks this, and CI checks on pull requests that only the patch number went up (unless a milestone is declared).
 
+## [0.1.124] - 2026-12-04
+
+Live and offline results now agree on the same board, and the extension has its own icon.
+
+- **One scoring pipeline.** The extension, the CLI audit and the tests pick drivers and score nets through the same core code (`pickDrivers`, `scoreNet`). When the pin names don't settle the driver, every side now scores the same fallback: not a named receiver, then the part with the most pads, then by designator. Before, the extension scored no driver and the CLI took whichever candidate the file listed first (RAD_SYNC had driver "" live and U12 offline). The driver dialog suggests the same part.
+- **Pin names from `.epro` projects.** The CLI read pin names only from `.epro2` files, so on an older `.epro` every pad was unnamed and no driver guess was confident. It now follows each device to its symbol and reads the pin `NAME`/`NUMBER` there (305 of 728 pads on the 4-layer board). Offline driver guesses now match the extension's.
+- **Choke points shown apart.** A live result's `hf.scoring` adds `chokePoints`, `chokeDeductions` and `scoreWithoutChokes`. A choke point ("Shares a narrow spot with …") depends on which other nets were checked before, so `scoreWithoutChokes` is the score of the net's own copper, as a single offline run gives it. `audit.ts --all` applies choke points across the nets it checks (`--no-chokes` turns this off) and prints both scores.
+- **Extension icon.** The SDK's default logo is replaced with an original one (the EasyEDA marketplace requires a custom icon).
+- **Tests:** `packages/core/test/driver.test.ts`, `packages/cli/test/epro-pins.test.ts` and `packages/extension/test/parity.test.ts` (the live and offline scores and deductions match for the same board and driver).
+
 ## [0.1.123] - 2026-11-30
 
 Tests only; the extension's behaviour is unchanged from 0.1.122.

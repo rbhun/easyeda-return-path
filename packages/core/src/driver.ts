@@ -10,6 +10,8 @@ export type PinRole = 'driver' | 'receiver' | 'bidirectional' | 'unknown';
 export interface DriverCandidate {
   designator: string;
   pad: Pad;
+  /** How many pads the part has. */
+  pads: number;
   role: PinRole;
   /** Why the role was guessed, for the dialog and the log. */
   why: string;
@@ -68,7 +70,7 @@ export function guessDrivers(board: Board, net: string): DriverGuess {
     const c = comps.get(p.componentId);
     if (!c || isPassive(c)) continue;
     seen.add(c.id);
-    candidates.push({ designator: c.designator, pad: p, ...pinRole(p.pinName) });
+    candidates.push({ designator: c.designator, pad: p, pads: c.padIds.length, ...pinRole(p.pinName) });
   }
   // On a bus driven from either end (I2C, SWDIO) the pin names cannot settle it.
   if (pinRole(net).role === 'bidirectional') return { candidates, drivers: [], confident: false };
@@ -77,6 +79,57 @@ export function guessDrivers(board: Board, net: string): DriverGuess {
   const rest = candidates.filter((c) => c.role !== 'receiver');
   if (rest.length === 1 && rest[0].role !== 'bidirectional') return { candidates, drivers: [rest[0].designator], confident: true };
   return { candidates, drivers: [], confident: false };
+}
+
+/** Where a picked driver list came from. */
+export type DriverSource = 'given' | 'guessed' | 'fallback' | 'none';
+
+export interface DriverPick {
+  drivers: string[];
+  source: DriverSource;
+  guess: DriverGuess;
+  /** Given parts that have no pad on the net (they were ignored). */
+  rejected?: string[];
+}
+
+/**
+ * The candidate scored when the pin names do not settle the driver: not a named receiver, then the
+ * part with the most pads (an IC before a connector or crystal), then by designator. It does not
+ * depend on the order the board lists its pads in, so a board read live and from a file agree.
+ */
+export function fallbackDriver(guess: DriverGuess): DriverCandidate | undefined {
+  return [...guess.candidates].sort(
+    (a, b) =>
+      Number(a.role === 'receiver') - Number(b.role === 'receiver') ||
+      b.pads - a.pads ||
+      a.designator.localeCompare(b.designator, 'en', { numeric: true }),
+  )[0];
+}
+
+/**
+ * The drivers a net is scored for, one rule for the extension, the CLI and the tests: `given`
+ * parts (board info, a caller, `--driver`) when every one has a pad on the net; else a confident
+ * pin-name guess; else `fallbackDriver`. Empty only when no part on the net could drive it.
+ */
+export function pickDrivers(board: Board, net: string, given?: readonly string[]): DriverPick {
+  const guess = guessDrivers(board, net);
+  if (given?.length) {
+    const onNet = partsOnNet(board, net);
+    const rejected = given.filter((d) => !onNet.has(d));
+    if (!rejected.length) return { drivers: [...given], source: 'given', guess };
+    const pick = pickDrivers(board, net);
+    return { ...pick, rejected };
+  }
+  if (guess.confident) return { drivers: guess.drivers, source: 'guessed', guess };
+  const fb = fallbackDriver(guess);
+  return fb ? { drivers: [fb.designator], source: 'fallback', guess } : { drivers: [], source: 'none', guess };
+}
+
+/** Designators of the parts with a pad on the net. */
+export function partsOnNet(board: Board, net: string): Set<string> {
+  net = resolveNet(board, net);
+  const ids = new Set(board.pads.filter((p) => p.net === net && p.componentId).map((p) => p.componentId));
+  return new Set(board.components.filter((c) => ids.has(c.id)).map((c) => c.designator));
 }
 
 export interface DriverLoop {

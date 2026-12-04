@@ -1166,6 +1166,12 @@ export function assignChokes(board: Board, checks: NetCheck[]): NetCheck[] {
   });
 }
 
+/** A check with its choke-point terms taken out: the score on the net's own copper, whatever else was checked. */
+export function withoutChokes(check: NetCheck): NetCheck {
+  if (!check.chokes.length && !check.terms.some((t) => t.kind === 'choke')) return check;
+  return finish({ ...check, chokes: [], terms: check.terms.filter((t) => t.kind !== 'choke') });
+}
+
 /** The stored checks without one net. A choke that no longer joins two remaining nets is dropped, and the scores are worked out again. */
 export function dropCheck(checks: NetCheck[], net: string): NetCheck[] {
   const rest = checks.filter((c) => !sameNet(c.net, net));

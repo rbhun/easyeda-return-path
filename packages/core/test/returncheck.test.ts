@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
 import { test } from 'node:test';
-import { analyzeNet, assignChokes, checkReturn, dropCheck, guessDrive, guessEdge, rect, viewOf, withProps, worseEnd, type Analysis, type Board, type NetCheck, type Pad, type Path } from '../src/index.js';
+import { analyzeNet, assignChokes, checkReturn, chokeBreakdown, withoutChokes, dropCheck, guessDrive, guessEdge, rect, viewOf, withProps, worseEnd, type Analysis, type Board, type NetCheck, type Pad, type Path } from '../src/index.js';
 
 const TOP = 1;
 const BOT = 2;
@@ -406,6 +406,13 @@ test('two excursions through a neck narrower than h are one choke point', () => 
   assert.deepEqual(ca.chokes[0].nets.sort(), ['A', 'B']);
   assert.ok(ca.chokes[0].width < ca.h, `width ${ca.chokes[0].width}`);
   assert.ok(ca.score < a.score && cb.score < b.score, 'each net pays for the choke');
+  // The score on each net's own copper is still there, with what the choke costs beside it.
+  const k = chokeBreakdown(ca);
+  assert.equal(k.scoreWithoutChokes, a.score, 'without chokes: the score the net has checked alone');
+  assert.equal(withoutChokes(ca).score, a.score);
+  assert.deepEqual(k.chokePoints.map((c) => c.nets), [['B']]);
+  assert.ok(k.chokeDeductions.length === 1 && /Shares a narrow spot with B/.test(k.chokeDeductions[0].text));
+  assert.deepEqual(chokeBreakdown(a), { chokePoints: [], chokeDeductions: [], scoreWithoutChokes: a.score });
   const view = viewOf([ca, cb]);
   assert.match(view.header, /^Return paths: \d+\/100 — (Good|Fair|Needs work)\. Worst: /);
 });

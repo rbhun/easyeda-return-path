@@ -86,6 +86,12 @@ export interface PublicHfResult {
 		lengthMm: number;
 		deductions: { points: number; text: string; fix: string; at: Pt }[];
 		findings: { type: string; at: Pt; value: string; grade: string; text: string }[];
+		/** Narrow spots this net's return shares with nets checked before it, and the nets each is shared with. */
+		chokePoints: { at: Pt; width: number; nets: string[] }[];
+		/** The part of `deductions` those choke points cost. */
+		chokeDeductions: { points: number; text: string; fix: string; at: Pt }[];
+		/** The score without choke deductions: depends only on this net's copper and driver, as an offline run scores it. */
+		scoreWithoutChokes: number;
 	};
 }
 

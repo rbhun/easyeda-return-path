@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
-import { analyzeNet } from '@returnpath/core';
+import { analyzeNet, pickDrivers } from '@returnpath/core';
 import { parseEasyEdaPcb } from '@returnpath/cli/parse';
 import { buildEpro } from '@returnpath/cli/synth';
 import { buildDcEpro } from '@returnpath/cli/synth-dc';
@@ -90,7 +90,7 @@ test('public bus HF run via publishPublic returns structured findings, log paths
 	assert.equal(mock.toasts.length, 0);
 });
 
-test('public bus HF run supports draw: false and omits driver when ambiguous without asking', async () => {
+test('public bus HF run supports draw: false and, when the pin names do not settle the driver, scores the one pickDrivers picks without asking', async () => {
 	const mock = activateWith(demoBoard);
 	const replyP = waitForReply(mock);
 	mock.eda.sys_MessageBus.publishPublic(TOPIC_PUBLIC_RUN, {
@@ -103,7 +103,11 @@ test('public bus HF run supports draw: false and omits driver when ambiguous wit
 
 	assert.equal(reply.ok, true);
 	assert.equal(reply.requestId, 'hf-nodraw');
-	assert.deepEqual(reply.hf.drivers, []);
+	// The same driver the CLI audit and the tests score (no pin names on the demo board: a fallback).
+	const pick = pickDrivers(demoBoard, 'CLK');
+	assert.equal(pick.source, 'fallback');
+	assert.deepEqual(reply.hf.drivers, pick.drivers);
+	assert.equal(reply.hf.scoring.driver, pick.drivers[0]);
 	assert.equal(reply.hf.markers, 0);
 	assert.equal(mock.markers.length, 0);
 	assert.equal(mock.dialogs.length, 0);

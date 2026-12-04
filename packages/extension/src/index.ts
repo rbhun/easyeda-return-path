@@ -3,7 +3,7 @@
  * `headerMenus[*].menuItems[*].registerFn` in extension.json.
  * API guide: https://prodocs.easyeda.com/en/api/guide/
  */
-import { AnalysisAborted, analyzeNetSteps, assignChokes, buildDcSetup, checkReturn, classifySignal, findingsOf, pointsOf, CLOCK_KIND, dropCheck, formatHz, GENERIC, guessDrive, guessDrivers, guessEdge, guessRailGroup, hfApplicability, hfCandidates, netInfo, railInfo, reportLines, signalKindForProtocol, solveDcSteps, summariseSignal, traceStreamlines, uniqueNets, viewOf, withNet, withProps, worseEnd, DRAWN_STREAMS, FOCUS_STREAMS, focusInput, guessRails, padsOf, railLabel, railNetsOf, resolveDcInput, resolveNet, sameNet, type Board, type BoardInfo, type CheckView, type DcSetupInput, type Finding, type NetCheck, type NetInfo, type Pad, type SignalKind, type Tick } from '@returnpath/core';
+import { AnalysisAborted, analyzeNetSteps, assignChokes, buildDcSetup, chokeBreakdown, classifySignal, fallbackDriver, pickDrivers, scoreSolved, solveSets, findingsOf, pointsOf, CLOCK_KIND, dropCheck, formatHz, GENERIC, guessDrive, guessDrivers, guessEdge, guessRailGroup, hfApplicability, hfCandidates, netInfo, railInfo, reportLines, signalKindForProtocol, solveDcSteps, summariseSignal, traceStreamlines, uniqueNets, viewOf, withNet, withProps, DRAWN_STREAMS, FOCUS_STREAMS, focusInput, guessRails, padsOf, railLabel, railNetsOf, resolveDcInput, resolveNet, sameNet, type Board, type BoardInfo, type CheckView, type DcSetupInput, type Finding, type NetCheck, type NetInfo, type Pad, type SignalKind, type Tick } from '@returnpath/core';
 import extensionConfig from '../extension.json' with { type: 'json' };
 import { boardInfo } from './board-info';
 import { disposePublicBus, initPublicBus, type ParsedDcRequest, type ParsedHfRequest, type PublicDcResult, type PublicHfResult, type PublicRunExecutor } from './bus';
@@ -270,18 +270,9 @@ async function selectedTraceBatch(selected: string[], ask: Ask): Promise<void> {
 	await hfBatch(picks, board, bi.info, { scoresOnly: picks.length > HF_SCORES_ONLY_ABOVE });
 }
 
-/** Drivers from the board info or a confident guess; empty when neither settles it (no dialog). */
+/** Drivers without a dialog: the board info's, else as `pickDrivers` picks them (the same rule as the CLI and the tests). */
 function driversQuiet(board: Board, net: string, info: BoardInfo): string[] {
-	const onNet = new Set(
-		board.pads
-			.filter(p => p.net === net && p.componentId)
-			.map(p => board.components.find(c => c.id === p.componentId)?.designator)
-			.filter((d): d is string => !!d),
-	);
-	const given = netInfo(info, net)?.driver;
-	if (given && given.parts.every(d => onNet.has(d)))
-		return given.parts;
-	return guessDrivers(board, net).drivers;
+	return pickDrivers(board, net, netInfo(info, net)?.driver?.parts).drivers;
 }
 
 /** The kind of line a net is: as the board info gives it (protocol, or a clock), else as recognised from its name and pins. */
@@ -465,7 +456,8 @@ async function showTraceFor(net: string): Promise<void> {
 		recordResult('net', net);
 		recordResult('board', boardSizes(board));
 		const bi = await boardInfo();
-		const drivers = check.driver ? [check.driver] : driversQuiet(board, net, bi.info);
+		// A net checked from either end stores its drivers as "U1 / U2".
+		const drivers = check.driver ? check.driver.split(' / ') : driversQuiet(board, net, bi.info);
 		const known = netInfo(bi.info, net);
 		log(`Show trace: ${net}`);
 		const out = await executeHfAnalysis(board, net, {
@@ -534,21 +526,11 @@ async function executeHfAnalysis(
 	const edge = known?.edge ?? guessEdge(net);
 	const drive = known?.drive ?? guessDrive(board, net);
 	const solve = (ds: string[]) => runSteps(analyzeNetSteps(board, net, { drivers: ds, ...(opts.returnGridMm !== undefined ? { returnGridMm: opts.returnGridMm } : {}) }), { title, timeBudgetMs: opts.timeBudgetMs, percent: hfPercent() });
-	let analysis;
-	let checked: NetCheck;
-	if (drivers.length >= 2) {
-		const ends: { analysis: Awaited<ReturnType<typeof solve>>; check: NetCheck }[] = [];
-		for (const d of drivers) {
-			const an = await solve([d]);
-			ends.push({ analysis: an, check: checkReturn(board, an, { driver: d, edge, drive }) });
-		}
-		checked = worseEnd(ends.map(e => e.check));
-		analysis = ends.reduce((a, b) => (a.check.score <= b.check.score ? a : b)).analysis;
-	}
-	else {
-		analysis = await solve(drivers);
-		checked = checkReturn(board, analysis, { driver: drivers[0], edge, drive });
-	}
+	// Solved and scored as core's scoreNet does it offline: each end alone when driven from either end, the worse kept.
+	const solved = [];
+	for (const ds of solveSets(drivers))
+		solved.push({ drivers: ds, analysis: await solve(ds) });
+	const { analysis, check: checked } = scoreSolved(board, solved, { edge, drive });
 	const all = assignChokes(board, [...readChecks().filter(c => !sameNet(c.net, net)), checked]);
 	await writeChecks(all);
 	const mine = all.find(c => sameNet(c.net, net)) ?? checked;
@@ -640,6 +622,9 @@ async function executeHfAnalysis(
 				lengthMm: mine.length,
 				deductions: pointsOf(mine),
 				findings: findingsOf(mine),
+				// Choke points depend on which other nets were checked before (saved checks): the
+				// score on this net's own copper alone is the one an offline run of this net gives.
+				...chokeBreakdown(mine),
 			},
 		},
 		score,
@@ -674,7 +659,8 @@ async function chooseDrivers(board: Board, net: string, ask: Ask, info: BoardInf
 		...(guess.candidates.length > 1 ? [{ value: ALL, label: t('All of them (driven from either end)') }] : []),
 		{ value: NONE, label: t('None: skip the driver loop') },
 	];
-	const dflt = guess.candidates.find(c => c.role !== 'receiver')?.designator ?? options[0].value;
+	// The answer a run without the dialog would score (pickDrivers), so accepting it keeps live and offline in step.
+	const dflt = fallbackDriver(guess)?.designator ?? options[0].value;
 	const v = await ask.select(t('Return path'), t('Which part drives ${1}? Its supply pins and decap close the loop for the edge that does not return straight into its ground pin. Your answer is saved to the board info.', net), options, dflt);
 	if (v === undefined)
 		return { drivers: [] };
@@ -1053,14 +1039,9 @@ const publicExecutor: PublicRunExecutor = {
 			drivers = req.drivers;
 		}
 		else {
-			const given = netInfo(info, net)?.driver;
-			if (given && given.parts.every(d => onNet.has(d))) {
-				drivers = given.parts;
-			}
-			else {
-				const guess = guessDrivers(board, net);
-				drivers = guess.confident ? guess.drivers : [];
-			}
+			const pick = pickDrivers(board, net, netInfo(info, net)?.driver?.parts);
+			drivers = pick.drivers;
+			log(`${net}: driver ${drivers.join(', ') || 'none'} (${pick.source})`);
 		}
 		const out = await executeHfAnalysis(board, net, {
 			drivers,

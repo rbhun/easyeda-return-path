@@ -3,7 +3,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { parseArgs } from 'node:util';
 import { Resvg } from '@resvg/resvg-js';
-import { AnalysisAborted, analyzeNet, classifySignal, GENERIC, guessDrivers, guessRails, hfApplicability, hfCandidates, parseHz, resolveNet, summariseSignal, type Analysis, type Board } from '@returnpath/core';
+import { AnalysisAborted, analyzeNet, classifySignal, GENERIC, guessRails, hfApplicability, hfCandidates, parseHz, pickDrivers, resolveNet, summariseSignal, type Analysis, type Board } from '@returnpath/core';
 import { dcReport, dcViews, describeGuess, runDc } from './dc.js';
 import { loadBoard } from './easyeda/load.js';
 import { renderOverlay } from './render/svg.js';
@@ -92,12 +92,15 @@ if (!scope.ok && !values.force) {
   console.error(`${scope.message}\nCLI: returnpath <board> --dc <rail>. Pass --force to run the high-frequency check anyway.`);
   process.exit(2);
 }
-const guess = guessDrivers(board, net);
-const drivers = values.driver ? values.driver.split(',').map((d) => d.trim()).filter(Boolean) : guess.confident ? guess.drivers : [];
+// The same pick the extension and the audit make (core pickDrivers).
+const pick = pickDrivers(board, net, values.driver?.split(',').map((d) => d.trim()).filter(Boolean));
+const { guess, drivers } = pick;
 console.log(`driver candidates: ${guess.candidates.map((c) => `${c.designator} (${c.role}: ${c.why})`).join('; ') || 'none'}`);
-if (values.driver) console.log(`driver: ${drivers.join(', ')} (from --driver)`);
-else if (guess.confident) console.log(`driver: ${drivers.join(', ')} (guessed)`);
-else console.log('driver: not clear from the pin names; pass --driver U1 (or U1,U2 for both directions) to trace the driver supply loop');
+if (pick.rejected) console.log(`--driver ${pick.rejected.join(', ')} has no pad on ${net}; ignored`);
+if (pick.source === 'given') console.log(`driver: ${drivers.join(', ')} (from --driver)`);
+else if (pick.source === 'guessed') console.log(`driver: ${drivers.join(', ')} (guessed)`);
+else if (pick.source === 'fallback') console.log(`driver: ${drivers.join(', ')} (not clear from the pin names, so the likeliest part; pass --driver U1, or U1,U2 for both directions)`);
+else console.log('driver: none on the net that could drive it');
 const phaseMs = new Map<string, number>();
 let analysis: Analysis;
 try {

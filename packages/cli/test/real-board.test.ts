@@ -10,18 +10,17 @@ import { existsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { analyzeNet, checkReturn, guessDrive, guessDrivers, guessEdge, hfCandidates, isGroundNet, MULTI_LAYER, type Board } from '@returnpath/core';
+import { guessDrive, guessEdge, hfCandidates, isGroundNet, MULTI_LAYER, pickDrivers, scoreNet, type Board } from '@returnpath/core';
 import { loadBoard } from '../src/easyeda/load.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const file = process.env.RP_BOARD ?? join(here, '../../../sample/PCB1.epro');
 const skip = existsSync(file) ? false : `no board at ${file} (set RP_BOARD)`;
 
+// Drivers and score exactly as the extension picks and scores them (core pickDrivers, scoreNet).
 function solve(board: Board, net: string) {
-  const g = guessDrivers(board, net);
-  const drivers = g.confident ? g.drivers : g.candidates.slice(0, 1).map((c) => c.designator);
-  const an = analyzeNet(board, net, { drivers }, { timeBudgetMs: 120_000 });
-  const check = checkReturn(board, an, { driver: drivers[0], edge: guessEdge(net), drive: guessDrive(board, net) });
+  const { drivers } = pickDrivers(board, net);
+  const { analysis: an, check } = scoreNet(board, net, { drivers, edge: guessEdge(net), drive: guessDrive(board, net) }, {}, { timeBudgetMs: 120_000 });
   return { an, check };
 }
 
