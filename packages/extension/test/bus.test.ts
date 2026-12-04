@@ -514,6 +514,44 @@ test('mcp.rcp.startAnalysis runs HF using configured defaults, draws overlay, su
 	assert.equal(slowRes.ok, true, slowRes.error);
 });
 
+test('board-info supply pin, decap and receiver pins reach the live score, and hf.scoring says what was used', async () => {
+	const mock = activateWith(demoBoard);
+	const run = async () => {
+		const r = await mock.eda.sys_MessageBus.rpcCallPublic('mcp.rcp.startAnalysis', { kind: 'hf', net: 'CLK', waitMs: 15_000 }) as any;
+		assert.equal(r.ok, true, r.error);
+		return r.data.result.hf;
+	};
+	const set = async (net: Record<string, unknown>) => {
+		const r = await mock.eda.sys_MessageBus.rpcCallPublic('mcp.rcp.setConfig', { boardInfo: { nets: [{ net: 'CLK', driver: 'U1', edge: 'fast', drive: 'push-pull', ...net }] } }) as any;
+		assert.equal(r.ok, true, r.error);
+		return r.data.config.boardInfo.nets.find((n: any) => n.net === 'CLK');
+	};
+
+	await set({});
+	const picked = await run();
+	assert.deepEqual(picked.scoring.loop, { supplyPin: 'U1.3', supplyNet: '3V3', decap: 'C1', source: { supplyPin: 'picked', decap: 'picked' } });
+	assert.equal(picked.scoring.receivers, undefined);
+
+	// Named over the bridge: one value or a list, a bare pin number for the only driver.
+	const stored = await set({ supplyPin: '3', decaps: ['C2'], receivers: ['U2.1', 'U2.9'] });
+	assert.deepEqual([stored.supplyPins, stored.decaps, stored.receivers], [['3'], ['C2'], ['U2.1', 'U2.9']]);
+	const given = await run();
+	assert.deepEqual(given.scoring.loop, { supplyPin: 'U1.3', supplyNet: '3V3', decap: 'C2', source: { supplyPin: 'given', decap: 'given' } });
+	assert.deepEqual(given.scoring.receivers, [{ part: 'U2', pin: '1', found: true }, { part: 'U2', pin: '9', found: false }]);
+	assert.ok(given.scoring.findings.some((f: any) => /decap C2/.test(f.text)), 'the named decap is the one graded');
+
+	// A decap that is not across the driver's pair is reported, and the copper picks instead.
+	await set({ supplyPin: null, decap: 'U2' });
+	const bad = await run();
+	assert.deepEqual(bad.scoring.loop, { supplyPin: 'U1.3', supplyNet: '3V3', decap: 'C1', source: { supplyPin: 'picked', decap: 'picked' }, rejected: ['U2'] });
+	assert.equal(bad.score, picked.score);
+
+	// Cleared: the copper picks again, with nothing to report.
+	const cleared = await set({ decaps: [] });
+	assert.deepEqual([cleared.supplyPins, cleared.decaps], [[], []]);
+	assert.deepEqual((await run()).scoring.loop, picked.scoring.loop);
+});
+
 test('mcp.rcp.startAnalysis runs DC using configured defaults and rejects oversized HF batches', async () => {
 	const mock = activateWith(dcBoard);
 
@@ -534,6 +572,16 @@ test('mcp.rcp.startAnalysis runs DC using configured defaults and rejects oversi
 	assert.equal(dcRun.data.result.dc.ground, 'GND');
 	assert.equal(dcRun.data.result.dc.source, 'U1');
 	assert.ok(dcRun.data.result.dc.nets.some((n: { role: string }) => n.role === 'supply'));
+	// Scored on the return, with the structured width check beside it.
+	const rs = dcRun.data.result.dc.returnScore;
+	assert.ok(rs && Number.isInteger(rs.score) && rs.score >= 0 && rs.score <= 100, JSON.stringify(rs));
+	assert.ok(['Good', 'Fair', 'Needs work'].includes(rs.status));
+	assert.ok(Array.isArray(rs.terms) && Array.isArray(rs.offsets) && Array.isArray(rs.loops) && Array.isArray(rs.shared));
+	assert.ok(rs.loops.some((l: { net: string }) => l.net === '3V3'), 'the rail route is assessed');
+	assert.deepEqual(rs.budgets, { offsetBudgetV: 0.01 });
+	assert.ok(Array.isArray(dcRun.data.result.dc.narrow));
+	for (const n of dcRun.data.result.dc.narrow) assert.ok(n.ratio > 1 && n.text && ['track', 'neck', 'via'].includes(n.kind));
+	assert.ok(dcRun.data.result.lines.some((l: string) => /^Return score \d+\/100/.test(l)), 'the report has the score line');
 	assert.equal(mock.dialogs.length, 0);
 
 	// Oversized HF batch (> 10 nets) is rejected cleanly.

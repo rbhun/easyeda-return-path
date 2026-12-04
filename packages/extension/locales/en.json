@@ -125,6 +125,7 @@
 	"    kind: ${1}.": "    kind: ${1}.",
 	"    speed in Hz: 400k, 8 MHz, 115200. Several driver parts separated by ;, or none for a net without a driver.": "    speed in Hz: 400k, 8 MHz, 115200. Several driver parts separated by ;, or none for a net without a driver.",
 	"    reference: the intended return reference, such as GND on In1. target: an impedance or length target.": "    reference: the intended return reference, such as GND on In1. target: an impedance or length target.",
+	"    receivers, supply_pin: part or part.pin (U4.3), several separated by ;. supply_pin and decap name the supply pin and decap that close a push-pull driver's loop; left empty, they are picked from the copper.": "    receivers, supply_pin: part or part.pin (U4.3), several separated by ;. supply_pin and decap name the supply pin and decap that close a push-pull driver's loop; left empty, they are picked from the copper.",
 	"row = load: one load on a power rail.": "row = load: one load on a power rail.",
 	"    net: the rail. voltage in V: 3.3 or 3V3. Currents: 150mA, or amps such as 0.15.": "    net: the rail. voltage in V: 3.3 or 3V3. Currents: 150mA, or amps such as 0.15.",
 	"row = layer: one copper layer.": "row = layer: one copper layer.",
@@ -155,5 +156,6 @@
 	"No saved score for ${1}. Run HF check first.": "No saved score for ${1}. Run HF check first.",
 	"${1} nets. Scores only ranks them with a coarser grid and no overlay; that is the faster check. Trace on a score in the panel then draws one net. A full check solves each return path as usual (up to 60 s each) and draws the last one.": "${1} nets. Scores only ranks them with a coarser grid and no overlay; that is the faster check. Trace on a score in the panel then draws one net. A full check solves each return path as usual (up to 60 s each) and draws the last one.",
 	"Scores only (faster, coarser grid, no overlay)": "Scores only (faster, coarser grid, no overlay)",
-	"Full check (usual solver, overlay on the last net)": "Full check (usual solver, overlay on the last net)"
+	"Full check (usual solver, overlay on the last net)": "Full check (usual solver, overlay on the last net)",
+	"Return score ${1}/100 (${2}): ground offsets between parts that share signals, the supply route's loop, and the drop along the returns of nets checked for HF.": "Return score ${1}/100 (${2}): ground offsets between parts that share signals, the supply route's loop, and the drop along the returns of nets checked for HF."
 }

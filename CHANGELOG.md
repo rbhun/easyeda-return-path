@@ -2,6 +2,29 @@
 
 Every change raises the patch number (`0.1.x`) and adds an entry here, newest first. The major and minor numbers change only when the owner declares a milestone; that entry's heading then ends with `- Milestone: <name>`. One version covers the whole repository: `packages/extension/extension.json` and every workspace `package.json` carry it, and the `.eext` file name includes it. `npm run check:version` checks this, and CI checks on pull requests that only the patch number went up (unless a milestone is declared).
 
+## [0.1.126] - 2026-12-04
+
+The DC check is scored on the return, not on the drop: this is a return-path tool, and the drop is a pass/fail against the rail's tolerance.
+
+- **DC return score** (`dc.returnScore` over the bridge, a `Return score` line in the report, `returnScore` in the CLI's DC report), 100 / (1 + P) as for HF, from three terms:
+  - **Ground offset:** the voltage between the ground pins of two parts that exchange a signal, directly or through a two-pad series part. Read from the solved ground field at each part's ground pads; the worst pair over half the budget (10 mV) costs points. Pairs whose signals all have an HF return are graded along that return instead, so a signal is not counted twice.
+  - **Supply loop:** the HF return solver run on the rail's routed tracks from the source, keeping its deviation and via-hop terms at the slow-edge weight. The DC field cannot show this: at DC the return spreads across the plane by resistance, so a slot under the route barely changes it (tried first, and dropped). On a test board the HF solve gives r 0 over a solid plane, 2.8 across a slot, and 35 with ground only along the far edge.
+  - **Shared return:** the voltage the rail's ground current drops along the drawn return of each net checked for HF (common-impedance coupling), peak to peak, against the same budget and weighted by the net's edge class. A return across the current's equipotentials picks up next to nothing.
+  - With no load current nothing is listed for offsets or shared drops. A focus run is not scored.
+- **Copper too narrow for its current as structured results** (`dc.narrow`, `narrow` in the CLI report): net, supply or return, track/neck/via, place, layer, width, current, the width or current IPC-2221 allows, and how far over, worst first. The warning texts are unchanged.
+- **On the 4-layer board** (per amp, 1 A split between the loads): 3V3 scores 67, from ten rail via hops 1.5 to 9 mm from a ground via (each costs as on a signal, so a rail with many branches adds up; to be calibrated). +5VF scores 87: its route leaves the plane near C44 (8 mm² extra loop) with a ground via 10.5 mm away. The largest ground offset between parts sharing signals is 2.2 mV (JTAG to U12 on 3V3).
+- **Tests:** new `packages/core/test/dc-return.test.ts` (signal pairs through series parts, the offset growing with a narrow ground and with the current, the supply loop over a solid plane, a slot and a far strip, a pour rail not assessed, the shared drop along and across the ground current, no load current, the score adding up, structured narrow copper), and the DC bridge test checks `returnScore` and `narrow`. The offset and loop tests were checked to fail with their measurement disabled.
+
+## [0.1.125] - 2026-12-04
+
+From an automated review run over the bridge: you could not name the receiver pins, or the supply pin and decap that close a push-pull driver's loop.
+
+- **Supply pin and decap from the board info.** New per-net fields `supply_pin` and `decap` (CSV columns; `supplyPin`/`supplyPins` and `decap`/`decaps` over `mcp.rcp.setConfig`). A supply pin is `part.pin`, or the pin number alone when the net has one driver. When set, the push-pull edge is graded through them instead of the supply pin nearest the signal pin and the shortest pin → cap → pin path. A value that does not fit the driver (another part's pin, a part not across the driver's supply and ground) is ignored and reported, and the copper picks. Over the bridge, `null` or `[]` clears a saved value.
+- **`hf.scoring.loop`** says which supply pin (`U1.3`) and decap were graded, whether each was `given` by the board info or `picked` from the copper, and any `rejected` board-info values, so a review can confirm or override the pick.
+- **Receivers are used.** They were stored and shown, but never read. A named receiver is now never picked as the driver, and naming them settles a bus (I2C, SWDIO) whose pin names cannot. They take `part` or `part.pin`; `hf.scoring.receivers` lists each with whether that part and pin is on the net.
+- **The driver pin is used.** `driver_pin` was saved, also by the driver dialog, but the first pad of the part on the net was graded. With several pins on the net, the named one is now the driver pin.
+- **Tests:** `driver.test.ts` (pin references, receivers in the pick, the driver pin), `returncheck.test.ts` (each override, its report, a rejected value, and a far named decap scoring lower), `boardinfo.test.ts` (the CSV columns round-trip) and `bus.test.ts` (set, graded, reported and cleared over the bridge). The grading and receiver tests were checked to fail with the hints ignored.
+
 ## [0.1.124] - 2026-12-04
 
 Live and offline results now agree on the same board, and the extension has its own icon.

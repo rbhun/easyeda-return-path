@@ -4,6 +4,64 @@ import { isGroundNet, looksLikePowerNet, returnPads } from './dc/rails.js';
 import { netKey, resolveNet, sameNet, uniqueNets } from './nets.js';
 import { dist } from './geom.js';
 import type { Board, Component, Pad, Pt } from './types.js';
+import type { NetInfo } from './boardinfo.js';
+
+/** `U2.6` → { part: 'U2', pin: '6' }; `U2` → { part: 'U2' }. */
+export function parsePinRef(ref: string): { part: string; pin?: string } {
+  const i = ref.indexOf('.');
+  return i > 0 && i < ref.length - 1 ? { part: ref.slice(0, i).trim(), pin: ref.slice(i + 1).trim() } : { part: ref.trim() };
+}
+
+/**
+ * What the board info says about how a net's loop closes, instead of what the board alone would
+ * suggest. Pins are pad numbers, keyed by the part's designator.
+ */
+export interface LoopHints {
+  /** The driver's pin on the net, per part (a part with several pins on the net). */
+  driverPins?: Record<string, string>;
+  /** The driver's supply pin that closes the other edge, per part. */
+  supplyPins?: Record<string, string>;
+  /** Decaps (designators) allowed to close it; the first that fits a driver's pair is used. */
+  decaps?: string[];
+  /** Named receivers, with the pin when given. */
+  receivers?: { part: string; pin?: string }[];
+}
+
+/**
+ * The hints in a net's board info. A bare pin number (`6`, not `U2.6`) belongs to the driver when
+ * the net names exactly one; with several it is ignored.
+ */
+export function loopHintsOf(info: NetInfo | undefined): LoopHints | undefined {
+  if (!info) return undefined;
+  const parts = info.driver?.parts ?? [];
+  const only = parts.length === 1 ? parts[0] : undefined;
+  const byPart = (refs: readonly string[] | undefined): Record<string, string> | undefined => {
+    const out: Record<string, string> = {};
+    for (const r of refs ?? []) {
+      const ref = parsePinRef(r);
+      if (ref.pin) out[ref.part] = ref.pin;
+      else if (only && ref.part) out[only] = ref.part;
+    }
+    return Object.keys(out).length ? out : undefined;
+  };
+  const hints: LoopHints = {};
+  const driverPins = byPart(info.driver?.pin ? [info.driver.pin] : undefined);
+  const supplyPins = byPart(info.supplyPins);
+  if (driverPins) hints.driverPins = driverPins;
+  if (supplyPins) hints.supplyPins = supplyPins;
+  if (info.decaps?.length) hints.decaps = [...info.decaps];
+  if (info.receivers?.length) hints.receivers = info.receivers.map(parsePinRef).filter((r) => r.part);
+  return Object.keys(hints).length ? hints : undefined;
+}
+
+/** A part's pad on the net: the hinted pin when it is on the net, else its first pad there. */
+export function driverPad(board: Board, designator: string, net: string, hints?: LoopHints): Pad | undefined {
+  const comp = board.components.find((c) => c.designator === designator);
+  if (!comp) return undefined;
+  const on = board.pads.filter((p) => p.componentId === comp.id && sameNet(p.net, net));
+  const pin = hints?.driverPins?.[designator];
+  return (pin !== undefined ? on.find((p) => p.number === pin) : undefined) ?? on[0];
+}
 
 export type PinRole = 'driver' | 'receiver' | 'bidirectional' | 'unknown';
 
@@ -60,8 +118,9 @@ export const isPassive = (c: Component) =>
  * guessed from the signal pin's name. Confident when exactly the named drivers are found, or when
  * a single part is left once the named receivers are taken out.
  */
-export function guessDrivers(board: Board, net: string): DriverGuess {
+export function guessDrivers(board: Board, net: string, receivers?: readonly string[]): DriverGuess {
   net = resolveNet(board, net);
+  const named = new Set((receivers ?? []).map((r) => parsePinRef(r).part));
   const comps = new Map(board.components.map((c) => [c.id, c]));
   const candidates: DriverCandidate[] = [];
   const seen = new Set<string>();
@@ -70,12 +129,18 @@ export function guessDrivers(board: Board, net: string): DriverGuess {
     const c = comps.get(p.componentId);
     if (!c || isPassive(c)) continue;
     seen.add(c.id);
-    candidates.push({ designator: c.designator, pad: p, pads: c.padIds.length, ...pinRole(p.pinName) });
+    const role = named.has(c.designator) ? { role: 'receiver' as const, why: 'named as a receiver in the board info' } : pinRole(p.pinName);
+    candidates.push({ designator: c.designator, pad: p, pads: c.padIds.length, ...role });
+  }
+  // Receivers named in the board info settle it when they leave a single part, on a bus too.
+  if (named.size) {
+    const rest = candidates.filter((c) => !named.has(c.designator));
+    if (rest.length === 1) return { candidates, drivers: [rest[0].designator], confident: true };
   }
   // On a bus driven from either end (I2C, SWDIO) the pin names cannot settle it.
   if (pinRole(net).role === 'bidirectional') return { candidates, drivers: [], confident: false };
-  const named = candidates.filter((c) => c.role === 'driver').map((c) => c.designator);
-  if (named.length) return { candidates, drivers: named, confident: true };
+  const drivers = candidates.filter((c) => c.role === 'driver').map((c) => c.designator);
+  if (drivers.length) return { candidates, drivers, confident: true };
   const rest = candidates.filter((c) => c.role !== 'receiver');
   if (rest.length === 1 && rest[0].role !== 'bidirectional') return { candidates, drivers: [rest[0].designator], confident: true };
   return { candidates, drivers: [], confident: false };
@@ -111,13 +176,13 @@ export function fallbackDriver(guess: DriverGuess): DriverCandidate | undefined 
  * parts (board info, a caller, `--driver`) when every one has a pad on the net; else a confident
  * pin-name guess; else `fallbackDriver`. Empty only when no part on the net could drive it.
  */
-export function pickDrivers(board: Board, net: string, given?: readonly string[]): DriverPick {
-  const guess = guessDrivers(board, net);
+export function pickDrivers(board: Board, net: string, given?: readonly string[], receivers?: readonly string[]): DriverPick {
+  const guess = guessDrivers(board, net, receivers);
   if (given?.length) {
     const onNet = partsOnNet(board, net);
     const rejected = given.filter((d) => !onNet.has(d));
     if (!rejected.length) return { drivers: [...given], source: 'given', guess };
-    const pick = pickDrivers(board, net);
+    const pick = pickDrivers(board, net, undefined, receivers);
     return { ...pick, rejected };
   }
   if (guess.confident) return { drivers: guess.drivers, source: 'guessed', guess };
@@ -141,6 +206,10 @@ export interface DriverLoop {
   /** The driver's pin on the other net of its supply pair (VDD for a GND-referenced trace). */
   supplyPin?: Pad;
   decap?: { component: Component; refPad: Pad; supplyPad: Pad; length: number };
+  /** Which of these the board info named (`given`) and which were picked from the copper. */
+  source: { supplyPin: 'given' | 'picked'; decap: 'given' | 'picked' };
+  /** Hinted supply pin or decaps that do not fit this driver (wrong part, pin or nets), so were ignored. */
+  rejected?: string[];
 }
 
 /**
@@ -148,12 +217,13 @@ export interface DriverLoop {
  * leaves through the supply pin nearest the signal pin, and the decap is the shortest pin → cap →
  * pin path on that pin's net.
  */
-export function driverLoop(board: Board, designator: string, net: string, refNet: string): DriverLoop | null {
+export function driverLoop(board: Board, designator: string, net: string, refNet: string, hints?: LoopHints): DriverLoop | null {
   const comp = board.components.find((c) => c.designator === designator);
   if (!comp) return null;
   const own = board.pads.filter((p) => p.componentId === comp.id);
-  const signalPad = own.find((p) => p.net === net);
+  const signalPad = driverPad(board, designator, net, hints);
   if (!signalPad) return null;
+  const rejected: string[] = [];
   const nearest = (ps: Pad[], to: Pt) => [...ps].sort((a, b) => dist(a.at, to) - dist(b.at, to))[0];
   const onRef = own.filter((p) => p.net === refNet);
   // GND, EP, −Vo, or VSS. An enable pin tied to the same net does not take this edge.
@@ -164,30 +234,53 @@ export function driverLoop(board: Board, designator: string, net: string, refNet
   // shortest cap somewhere else on the package. Its rail can have several pins (U2 has 3V3 on
   // pins 6 and 30): they are bonded together inside, so the decap counts at whichever of them it
   // sits next to.
-  const supplyPin = nearest(supplyPins, signalPad.at);
-  const loop: DriverLoop = { designator, signalPad, refNet, refPin, supplyPin };
-  if (!refPin || !supplyPin) return loop;
-  const railPins = supplyPins.filter((p) => p.net === supplyPin.net);
+  // A supply pin named in the board info is used as it is: the decap is measured to that pin.
+  const wantPin = hints?.supplyPins?.[designator];
+  const givenPin = wantPin !== undefined ? own.find((p) => p.number === wantPin && p.net && p.net !== net && p.net !== refNet) : undefined;
+  if (wantPin !== undefined && !givenPin) rejected.push(`${designator}.${wantPin}`);
+  const supplyPin = givenPin ?? nearest(supplyPins, signalPad.at);
+  const loop: DriverLoop = { designator, signalPad, refNet, refPin, supplyPin, source: { supplyPin: givenPin ? 'given' : 'picked', decap: 'picked' } };
+  const done = () => (rejected.length ? { ...loop, rejected } : loop);
+  if (!refPin || !supplyPin) return done();
+  const railPins = givenPin ? [givenPin] : supplyPins.filter((p) => p.net === supplyPin.net);
   const refPins = isGroundNet(refNet) ? returnPads(onRef, refNet).pads : onRef;
   const pads = new Map(board.pads.map((p) => [p.id, p]));
-  let best = Infinity;
-  for (const c of board.components) {
-    if (c.id === comp.id) continue;
+  const fits = (c: Component) => {
+    if (c.id === comp.id) return undefined;
     const cp = c.padIds.map((id) => pads.get(id)).filter((p): p is Pad => !!p);
-    if (cp.length !== 2) continue;
+    if (cp.length !== 2) return undefined;
     const refPad = cp.find((p) => p.net === refNet);
     const supplyPad = cp.find((p) => p.net === supplyPin.net);
-    if (!refPad || !supplyPad) continue;
-    const sp = nearest(railPins, supplyPad.at);
-    const rp = nearest(refPins.length ? refPins : [refPin], refPad.at);
-    const length = dist(rp.at, refPad.at) + dist(supplyPad.at, sp.at);
+    return refPad && supplyPad ? { refPad, supplyPad } : undefined;
+  };
+  // Named decaps: the first that sits across this driver's pair. One that does not (another rail,
+  // a resistor) is reported and the copper picks instead.
+  for (const d of hints?.decaps ?? []) {
+    const c = board.components.find((x) => x.designator === d);
+    const f = c && fits(c);
+    if (!c || !f) continue;
+    const sp = nearest(railPins, f.supplyPad.at);
+    const rp = nearest(refPins.length ? refPins : [refPin], f.refPad.at);
+    loop.decap = { component: c, ...f, length: dist(rp.at, f.refPad.at) + dist(f.supplyPad.at, sp.at) };
+    loop.supplyPin = sp;
+    loop.source.decap = 'given';
+    return done();
+  }
+  if (hints?.decaps?.length) rejected.push(...hints.decaps);
+  let best = Infinity;
+  for (const c of board.components) {
+    const f = fits(c);
+    if (!f) continue;
+    const sp = nearest(railPins, f.supplyPad.at);
+    const rp = nearest(refPins.length ? refPins : [refPin], f.refPad.at);
+    const length = dist(rp.at, f.refPad.at) + dist(f.supplyPad.at, sp.at);
     if (length < best) {
       best = length;
-      loop.decap = { component: c, refPad, supplyPad, length };
+      loop.decap = { component: c, ...f, length };
       loop.supplyPin = sp;
     }
   }
-  return loop;
+  return done();
 }
 
 export interface DriverGroundBoard {

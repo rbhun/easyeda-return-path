@@ -108,15 +108,37 @@ function ringArea(drill: number, platingMm: number): number {
   return Math.PI * (r * r - ri * ri);
 }
 
+/** One piece of copper too narrow for its current at a 10°C rise (IPC-2221). */
+export interface NarrowCopper {
+  net: string;
+  role: 'supply' | 'return';
+  kind: 'track' | 'neck' | 'via';
+  at: Pt;
+  /** The layer of a track or neck; a via spans the board. */
+  layer?: number;
+  /** Track width, neck width across the flow, or via drill, mm. */
+  widthMm: number;
+  currentA: number;
+  /** Track or neck: the width IPC-2221 needs for this current, mm. */
+  needMm?: number;
+  /** Via: the current IPC-2221 allows through its barrel, A. */
+  allowA?: number;
+  /** How far over: need ÷ width, or current ÷ allowed. */
+  ratio: number;
+  /** Per amp of load current (no load currents were given). */
+  perAmp: boolean;
+  text: string;
+}
+
 /**
- * Warnings for copper that cannot carry its current at a 10°C rise: a track narrower than IPC-2221
- * allows, a pour neck (the bottleneck) the same way, and a via barrel whose plating cannot.
+ * Copper that cannot carry its current at a 10°C rise: a track narrower than IPC-2221 allows, a
+ * pour neck (the bottleneck) the same way, and a via barrel whose plating cannot. Worst first.
  */
-export function narrowWarnings(board: Board, g: Grid, net: DcNetResult, nets: string[], thickness: Map<number, number>, platingMm: number, normalised: boolean): string[] {
-  const out: string[] = [];
+export function narrowCopper(board: Board, g: Grid, net: DcNetResult, nets: string[], thickness: Map<number, number>, platingMm: number, normalised: boolean): NarrowCopper[] {
+  const out: NarrowCopper[] = [];
   const suffix = perAmp(normalised);
+  const base = { net: net.net, role: net.role, perAmp: normalised };
   const tracks = board.tracks.filter((t) => nets.includes(t.net));
-  const narrowTracks: { worse: number; text: string }[] = [];
   for (const track of tracks) {
     const field = net.layers.find((l) => l.layer === track.layer);
     const thick = thickness.get(track.layer);
@@ -126,15 +148,12 @@ export function narrowWarnings(board: Board, g: Grid, net: DcNetResult, nets: st
     const external = externalLayer(board, track.layer);
     const need = ipc2221WidthMm(current, thick, external);
     if (!(need > 0) || track.width >= need * SLACK) continue;
-    narrowTracks.push({
-      worse: need / track.width,
+    out.push({
+      ...base, kind: 'track', at: { x: (track.a.x + track.b.x) / 2, y: (track.a.y + track.b.y) / 2 }, layer: track.layer,
+      widthMm: track.width, currentA: current, needMm: need, ratio: need / track.width,
       text: `${net.net}: ${track.width.toFixed(2)} mm track on ${layerName(board, track.layer)} carries ${current.toFixed(2)} A${suffix}, narrower than the ${need.toFixed(2)} mm IPC-2221 allows for a 10°C rise.`,
     });
   }
-  narrowTracks.sort((a, b) => b.worse - a.worse);
-  const shown = narrowTracks.slice(0, 4).map((t) => t.text);
-  if (narrowTracks.length > 4) shown.push(`${net.net}: and ${narrowTracks.length - 4} more tracks narrower than IPC-2221 allows for a 10°C rise.`);
-  out.push(...shown);
 
   const peak = net.bottleneck;
   if (peak && !onTrack(tracks, peak.at, g.cell)) {
@@ -147,7 +166,10 @@ export function narrowWarnings(board: Board, g: Grid, net: DcNetResult, nets: st
         const external = externalLayer(board, peak.layer);
         const need = ipc2221WidthMm(cut.current, thick, external);
         if (cut.current >= MIN_A && need > 0 && cut.width < need * SLACK)
-          out.push(`${net.net}: choke at (${peak.at.x.toFixed(1)}, ${peak.at.y.toFixed(1)}) mm on ${layerName(board, peak.layer)} is ${cut.width.toFixed(2)} mm of copper carrying ${cut.current.toFixed(2)} A${suffix}; IPC-2221 allows that in ${need.toFixed(2)} mm for a 10°C rise.`);
+          out.push({
+            ...base, kind: 'neck', at: peak.at, layer: peak.layer, widthMm: cut.width, currentA: cut.current, needMm: need, ratio: cut.width > 0 ? need / cut.width : Infinity,
+            text: `${net.net}: choke at (${peak.at.x.toFixed(1)}, ${peak.at.y.toFixed(1)}) mm on ${layerName(board, peak.layer)} is ${cut.width.toFixed(2)} mm of copper carrying ${cut.current.toFixed(2)} A${suffix}; IPC-2221 allows that in ${need.toFixed(2)} mm for a 10°C rise.`,
+          });
       }
     }
   }
@@ -162,7 +184,24 @@ export function narrowWarnings(board: Board, g: Grid, net: DcNetResult, nets: st
     const allow = ipc2221CurrentA(ringArea(drill, platingMm), !through);
     // Plating thickness is assumed, so a via just over the chart is not called too narrow.
     if (allow > 0 && flow.current > allow * 1.25)
-      out.push(`${net.net}: via at (${flow.at.x.toFixed(1)}, ${flow.at.y.toFixed(1)}) mm carries ${flow.current.toFixed(2)} A${suffix} in a ${drill.toFixed(2)} mm drill; IPC-2221 allows ${allow.toFixed(2)} A for a 10°C rise.`);
+      out.push({
+        ...base, kind: 'via', at: flow.at, widthMm: drill, currentA: flow.current, allowA: allow, ratio: flow.current / allow,
+        text: `${net.net}: via at (${flow.at.x.toFixed(1)}, ${flow.at.y.toFixed(1)}) mm carries ${flow.current.toFixed(2)} A${suffix} in a ${drill.toFixed(2)} mm drill; IPC-2221 allows ${allow.toFixed(2)} A for a 10°C rise.`,
+      });
   }
+  return out.sort((a, b) => b.ratio - a.ratio);
+}
+
+/** The narrow-copper warnings as text: at most four tracks are named, then a count. */
+export function narrowWarnings(board: Board, g: Grid, net: DcNetResult, nets: string[], thickness: Map<number, number>, platingMm: number, normalised: boolean): string[] {
+  return narrowText(narrowCopper(board, g, net, nets, thickness, platingMm, normalised));
+}
+
+export function narrowText(items: NarrowCopper[]): string[] {
+  const tracks = items.filter((n) => n.kind === 'track');
+  const out = tracks.slice(0, 4).map((t) => t.text);
+  if (tracks.length > 4) out.push(`${tracks[0].net}: and ${tracks.length - 4} more tracks narrower than IPC-2221 allows for a 10°C rise.`);
+  out.push(...items.filter((n) => n.kind === 'neck').map((n) => n.text));
+  out.push(...items.filter((n) => n.kind === 'via').map((n) => n.text));
   return out;
 }

@@ -3,7 +3,7 @@
  * `headerMenus[*].menuItems[*].registerFn` in extension.json.
  * API guide: https://prodocs.easyeda.com/en/api/guide/
  */
-import { AnalysisAborted, analyzeNetSteps, assignChokes, buildDcSetup, chokeBreakdown, classifySignal, fallbackDriver, pickDrivers, scoreSolved, solveSets, findingsOf, pointsOf, CLOCK_KIND, dropCheck, formatHz, GENERIC, guessDrive, guessDrivers, guessEdge, guessRailGroup, hfApplicability, hfCandidates, netInfo, railInfo, reportLines, signalKindForProtocol, solveDcSteps, summariseSignal, traceStreamlines, uniqueNets, viewOf, withNet, withProps, DRAWN_STREAMS, FOCUS_STREAMS, focusInput, guessRails, padsOf, railLabel, railNetsOf, resolveDcInput, resolveNet, sameNet, type Board, type BoardInfo, type CheckView, type DcSetupInput, type Finding, type NetCheck, type NetInfo, type Pad, type SignalKind, type Tick } from '@returnpath/core';
+import { AnalysisAborted, analyzeNetSteps, assignChokes, buildDcSetup, chokeBreakdown, classifySignal, fallbackDriver, pickDrivers, loopHintsOf, parsePinRef, partsOnNet, scoreSolved, solveSets, findingsOf, pointsOf, CLOCK_KIND, dropCheck, formatHz, GENERIC, guessDrive, guessDrivers, guessEdge, guessRailGroup, hfApplicability, hfCandidates, netInfo, railInfo, reportLines, signalKindForProtocol, solveDcSteps, dcReturnScoreSteps, summariseSignal, traceStreamlines, uniqueNets, viewOf, withNet, withProps, DRAWN_STREAMS, FOCUS_STREAMS, focusInput, guessRails, padsOf, railLabel, railNetsOf, resolveDcInput, resolveNet, sameNet, type Board, type BoardInfo, type CheckView, type DcSetupInput, type Finding, type NetCheck, type NetInfo, type Pad, type SignalKind, type Tick } from '@returnpath/core';
 import extensionConfig from '../extension.json' with { type: 'json' };
 import { boardInfo } from './board-info';
 import { disposePublicBus, initPublicBus, type ParsedDcRequest, type ParsedHfRequest, type PublicDcResult, type PublicHfResult, type PublicRunExecutor } from './bus';
@@ -272,7 +272,7 @@ async function selectedTraceBatch(selected: string[], ask: Ask): Promise<void> {
 
 /** Drivers without a dialog: the board info's, else as `pickDrivers` picks them (the same rule as the CLI and the tests). */
 function driversQuiet(board: Board, net: string, info: BoardInfo): string[] {
-	return pickDrivers(board, net, netInfo(info, net)?.driver?.parts).drivers;
+	return pickDrivers(board, net, netInfo(info, net)?.driver?.parts, netInfo(info, net)?.receivers).drivers;
 }
 
 /** The kind of line a net is: as the board info gives it (protocol, or a clock), else as recognised from its name and pins. */
@@ -525,12 +525,14 @@ async function executeHfAnalysis(
 	log(`${net}: ${ownTracks} track segments, ${board.vias.filter(v => v.net === net).length} vias, driver ${drivers.join(', ') || 'none'}`);
 	const edge = known?.edge ?? guessEdge(net);
 	const drive = known?.drive ?? guessDrive(board, net);
-	const solve = (ds: string[]) => runSteps(analyzeNetSteps(board, net, { drivers: ds, ...(opts.returnGridMm !== undefined ? { returnGridMm: opts.returnGridMm } : {}) }), { title, timeBudgetMs: opts.timeBudgetMs, percent: hfPercent() });
+	// Driver pin, supply pin and decap from the board info override the pick from the copper.
+	const loop = loopHintsOf(known);
+	const solve = (ds: string[]) => runSteps(analyzeNetSteps(board, net, { drivers: ds, ...(loop ? { loop } : {}), ...(opts.returnGridMm !== undefined ? { returnGridMm: opts.returnGridMm } : {}) }), { title, timeBudgetMs: opts.timeBudgetMs, percent: hfPercent() });
 	// Solved and scored as core's scoreNet does it offline: each end alone when driven from either end, the worse kept.
 	const solved = [];
 	for (const ds of solveSets(drivers))
 		solved.push({ drivers: ds, analysis: await solve(ds) });
-	const { analysis, check: checked } = scoreSolved(board, solved, { edge, drive });
+	const { analysis, check: checked } = scoreSolved(board, solved, { edge, drive, ...(loop ? { loop } : {}) });
 	const all = assignChokes(board, [...readChecks().filter(c => !sameNet(c.net, net)), checked]);
 	await writeChecks(all);
 	const mine = all.find(c => sameNet(c.net, net)) ?? checked;
@@ -622,6 +624,10 @@ async function executeHfAnalysis(
 				lengthMm: mine.length,
 				deductions: pointsOf(mine),
 				findings: findingsOf(mine),
+				// The supply pin and decap the push-pull edge was graded through, and whether the
+				// board info named them or they were picked from the copper.
+				...(mine.loop ? { loop: mine.loop } : {}),
+				...(known?.receivers?.length ? { receivers: receiversOf(board, net, known.receivers) } : {}),
 				// Choke points depend on which other nets were checked before (saved checks): the
 				// score on this net's own copper alone is the one an offline run of this net gives.
 				...chokeBreakdown(mine),
@@ -629,6 +635,18 @@ async function executeHfAnalysis(
 		},
 		score,
 	};
+}
+
+/** Named receivers as found on the board: whether the part, and the pin when given, is on the net. */
+function receiversOf(board: Board, net: string, refs: string[]): { part: string; pin?: string; found: boolean }[] {
+	const parts = partsOnNet(board, net);
+	return refs.map(parsePinRef).map((r) => {
+		const comp = board.components.find(c => c.designator === r.part);
+		const found = r.pin === undefined
+			? parts.has(r.part)
+			: !!comp && board.pads.some(p => p.componentId === comp.id && p.number === r.pin && sameNet(p.net, net));
+		return { ...r, found };
+	});
 }
 
 /**
@@ -648,7 +666,7 @@ async function chooseDrivers(board: Board, net: string, ask: Ask, info: BoardInf
 	}
 	if (!board.pads.some(p => p.pinName))
 		await addPinNames(board);
-	const guess = guessDrivers(board, net);
+	const guess = guessDrivers(board, net, netInfo(info, net)?.receivers);
 	log(`${net}: driver candidates ${guess.candidates.map(c => `${c.designator} (${c.role}: ${c.why})`).join('; ') || 'none'}; guess ${guess.drivers.join(', ') || 'none'}${guess.confident ? '' : ' (not sure)'}`);
 	if (guess.confident || !guess.candidates.length)
 		return { drivers: guess.drivers };
@@ -817,6 +835,20 @@ async function executeDcAnalysis(
 	const drawn = opts.draw
 		? await timed('draw markers', () => drawDc(res, streams), d => `${d.markers} markers`)
 		: { markers: 0 };
+	// How well the current comes back, scored on the return (ground offsets, the supply route's loop,
+	// and the drop along the returns of the nets checked for HF), not on the drop. Not for one load in focus.
+	let returnScore: PublicDcResult['returnScore'];
+	if (!focus && res.ret) {
+		try {
+			const hfReturns = readChecks().map(c => ({ net: c.net, edge: c.edge, traces: c.kept.map(k => ({ layer: k.layer, pts: k.pts })) }));
+			returnScore = await timed('return score', () => runSteps(dcReturnScoreSteps(board, res, { hfReturns }), { title, timeBudgetMs: opts.timeBudgetMs, percent: () => 98 }), r => `${r.score}`);
+		}
+		catch (e) {
+			if (e instanceof AnalysisAborted && e.reason === 'cancelled')
+				throw e;
+			log(`DC return score not computed: ${e instanceof Error ? e.message : String(e)}`, 'warn');
+		}
+	}
 	const layerName = (id: number) => board.stackup.copper.find(l => l.id === id)?.name ?? `L${id}`;
 	const dcData: PublicDcResult = {
 		rail: setup.rail,
@@ -839,6 +871,8 @@ async function executeDcAnalysis(
 			residual: n!.residual,
 		})),
 		streamlines: { supply: streams.supply.length, ret: streams.ret.length },
+		...(returnScore ? { returnScore } : {}),
+		narrow: res.narrow.map(n => ({ ...n, ...(n.layer !== undefined ? { layerName: layerName(n.layer) } : {}) })),
 		markers: drawn.markers,
 		warnings: [...board.warnings, ...res.warnings],
 	};
@@ -862,6 +896,12 @@ async function executeDcAnalysis(
 		headLine,
 		setup.normalised ? (focus ? t('No current given for ${1}: values are per amp of its current.', focus) : t('No load currents given: 1 A total split equally; values are per amp.')) : '',
 		...netHeads.flatMap(n => [n.head, n.each]),
+		...(returnScore
+			? [
+					t('Return score ${1}/100 (${2}): ground offsets between parts that share signals, the supply route\'s loop, and the drop along the returns of nets checked for HF.', String(returnScore.score), returnScore.status),
+					...returnScore.terms.slice(0, 5).map(x => `  -${x.points} ${x.text}; ${x.fix}`),
+				]
+			: []),
 		opts.draw
 			? t('Streamlines, in the colour of the copper layer the current flows in: ${1} supply ${2} on ${5} and ${3} on other layers; ${4} return ${6} on ${5} and ${7} on other layers, with a circle where it changes layer.', rail, roleColour('forwardTop').name, roleColour('forwardOther').name, setup.ground, layerName(board.stackup.copper[0].id), roleColour('returnTop').name, roleColour('returnOther').name)
 			: '',
@@ -1039,7 +1079,7 @@ const publicExecutor: PublicRunExecutor = {
 			drivers = req.drivers;
 		}
 		else {
-			const pick = pickDrivers(board, net, netInfo(info, net)?.driver?.parts);
+			const pick = pickDrivers(board, net, netInfo(info, net)?.driver?.parts, netInfo(info, net)?.receivers);
 			drivers = pick.drivers;
 			log(`${net}: driver ${drivers.join(', ') || 'none'} (${pick.source})`);
 		}

@@ -1,7 +1,7 @@
 // A check on top of the solved return. It does not search for a path: it measures the polyline the
 // solver drew, grades the excursions and the hops, and turns that into a score. Lengths are mm.
 import { isGroundNet, looksLikePowerNet, returnPads } from './dc/rails.js';
-import { driverLoop, isPassive } from './driver.js';
+import { driverLoop, driverPad, isPassive, type LoopHints } from './driver.js';
 import { add, dist, distPointSeg, distToPaths, lerp, mul, pointInPaths, sub } from './geom.js';
 import { sameNet } from './nets.js';
 import { BESIDE_PAD_MM, DEFAULT_HEIGHT_MM } from './returncost.js';
@@ -26,6 +26,19 @@ export interface CheckProps {
   pin?: string;
   edge: EdgeClass;
   drive: DriveType;
+  /** Driver pin, supply pin and decap named in the board info. */
+  loop?: LoopHints;
+}
+
+/** How the driver's supply loop was closed, for the result: what was used and who chose it. */
+export interface CheckLoop {
+  /** `U2.6`: the driver's supply pin the decap is measured to. */
+  supplyPin?: string;
+  supplyNet?: string;
+  decap?: string;
+  source: { supplyPin: 'given' | 'picked'; decap: 'given' | 'picked' };
+  /** Named in the board info but not usable for this driver (not its pin, or not across its pair). */
+  rejected?: string[];
 }
 
 /** One penalty, before it is multiplied by the edge-class weight. */
@@ -119,6 +132,8 @@ export interface NetCheck {
   excursions: CheckExcursion[];
   hops: CheckHop[];
   closures: CheckClosure[];
+  /** The driver's supply loop as graded; absent when no driver or no supply pin. */
+  loop?: CheckLoop;
   errors: CheckError[];
   chokes: CheckChoke[];
   /** Return polylines with minor detours and out-of-band stretches left out. */
@@ -815,10 +830,10 @@ function loopGrade(pathMm: number, netMm: number): Grade {
   return 'ok';
 }
 
-function closuresOf(board: Board, net: string, driver: string | undefined, samples: Sample[], netMm: number, supplyUnknown: boolean, closureAt?: Pt): CheckClosure[] {
-  if (!driver) return [];
+function closuresOf(board: Board, net: string, driver: string | undefined, samples: Sample[], netMm: number, supplyUnknown: boolean, closureAt?: Pt, hints?: LoopHints): { closures: CheckClosure[]; loop?: CheckLoop } {
+  if (!driver) return { closures: [] };
   const comp = board.components.find((c) => c.designator === driver);
-  const pin = comp && board.pads.find((p) => p.componentId === comp.id && sameNet(p.net, net));
+  const pin = comp && driverPad(board, driver, net, hints);
   const out: CheckClosure[] = [];
   const via = closureAt ?? (pin ? closureVia(board, driver, pin.at) : undefined);
   if (pin && via && samples.length) {
@@ -861,18 +876,25 @@ function closuresOf(board: Board, net: string, driver: string | undefined, sampl
   }
   // Computed for both drive types. The score counts it only for push-pull, so a stored check
   // can be rescored when the user changes the drive type without solving again.
-  if (!pin) return out;
+  if (!pin) return { closures: out };
   if (supplyUnknown) {
     out.push({ kind: 'vdd', at: pin.at, length: NaN, grade: 'unknown', text: `${driver} supply loop unknown` });
-    return out;
+    return { closures: out };
   }
   const refNet = comp && board.pads.find((p) => p.componentId === comp.id && p.net && isGroundNet(p.net))?.net;
-  if (!refNet) return out;
-  const loop = driverLoop(board, driver, net, refNet);
-  if (!loop?.supplyPin) return out;
+  if (!refNet) return { closures: out };
+  const loop = driverLoop(board, driver, net, refNet, hints);
+  if (!loop?.supplyPin) return { closures: out };
+  const used: CheckLoop = {
+    supplyPin: `${driver}.${loop.supplyPin.number}`,
+    ...(loop.supplyPin.net ? { supplyNet: loop.supplyPin.net } : {}),
+    ...(loop.decap ? { decap: loop.decap.component.designator } : {}),
+    source: { ...loop.source },
+    ...(loop.rejected?.length ? { rejected: [...loop.rejected] } : {}),
+  };
   if (!loop.decap) {
     out.push({ kind: 'vdd', at: loop.supplyPin.at, length: Infinity, grade: 'flag', text: `No decap from ${driver} ${loop.supplyPin.net} to ${refNet}` });
-    return out;
+    return { closures: out, loop: used };
   }
   const pours = board.pours.filter((p) => sameNet(p.net, refNet)).flatMap((p) => (p.poured?.length ? p.poured : p.outline));
   const gap = loop.decap.refPad.net && sameNet(loop.decap.refPad.net, refNet) ? 0 : (pours.length ? distToPaths(loop.decap.refPad.at, pours) : 0);
@@ -884,7 +906,7 @@ function closuresOf(board: Board, net: string, driver: string | undefined, sampl
     grade: loopGrade(length, netMm),
     text: `${driver} supply decap ${loop.decap.component.designator} is ${length.toFixed(1)} mm from the pin`,
   });
-  return out;
+  return { closures: out, loop: used };
 }
 
 /** A distance we tell the user to aim for. Never tighter than 3h, and never under 1 mm. */
@@ -982,16 +1004,14 @@ function finish(check: Omit<NetCheck, 'score' | 'status' | 'rW' | 'deviation'>):
  * Grades one solved return. `props.driver` is the end the solve started from; a bidirectional net
  * is solved once per end and the worse score is kept by `worseEnd`.
  */
-function driverPinAt(board: Board, net: string, driver: string | undefined): Pt | undefined {
-  if (!driver) return undefined;
-  const comp = board.components.find((c) => c.designator === driver);
-  return comp && board.pads.find((p) => p.componentId === comp.id && sameNet(p.net, net))?.at;
+function driverPinAt(board: Board, net: string, driver: string | undefined, hints?: LoopHints): Pt | undefined {
+  return driver ? driverPad(board, driver, net, hints)?.at : undefined;
 }
 
 export function checkReturn(board: Board, analysis: Analysis, props: CheckProps): NetCheck {
   const h = heightOf(analysis.chains);
   const length = forwardLength(analysis.chains);
-  const namedPin = driverPinAt(board, analysis.net, props.driver);
+  const namedPin = driverPinAt(board, analysis.net, props.driver, props.loop);
   const closureAt = analysis.returnPath.closureAt ?? (namedPin && props.driver ? closureVia(board, props.driver, namedPin) : undefined);
   // No named driver: the via the solver closed on still belongs to the signal pad beside it.
   // The lead from that via up to the pin is the loop closing, not a detour along the trace.
@@ -1000,11 +1020,11 @@ export function checkReturn(board: Board, analysis: Analysis, props: CheckProps)
   const segs = forwardSegs(analysis.chains);
   const supplyUnknown = (analysis.findings ?? []).some((f) => f.kind === 'driver-loop' && f.message.includes('supply loop unknown'));
   const hops = hopsOf(board, analysis.net, analysis.returnPath.transitions, built.samples, h, pinAt, closureAt, analysis.findings);
-  const closures = closuresOf(board, analysis.net, props.driver, built.samples, length, supplyUnknown, closureAt);
+  const { closures, loop } = closuresOf(board, analysis.net, props.driver, built.samples, length, supplyUnknown, closureAt, props.loop);
   const kept = keptTraces(analysis.returnPath.traces, built.excursions, built.errors, segs, h);
   const sumA = built.excursions.reduce((s, e) => s + (e.antipad || e.shallow || e.viaLead ? 0 : e.dA), 0);
   const r = length > 0 && h > 0 ? sumA / (length * h) : 0;
-  const pin = props.pin;
+  const pin = props.pin ?? (props.driver ? props.loop?.driverPins?.[props.driver] : undefined);
   const partial = {
     net: analysis.net,
     driver: props.driver ?? '',
@@ -1018,6 +1038,7 @@ export function checkReturn(board: Board, analysis: Analysis, props: CheckProps)
     excursions: built.excursions,
     hops,
     closures,
+    ...(loop ? { loop } : {}),
     errors: built.errors,
     chokes: [] as CheckChoke[],
     kept,

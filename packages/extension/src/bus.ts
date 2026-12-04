@@ -18,7 +18,7 @@
  * - Reply payload:
  *   `{ requestId?, ok, version, kind?, durationMs, summary?, lines?, findings?, hf?, dc?, logPath?, resultsPath?, error? }`
  */
-import { AnalysisAborted, parseCurrents, parseHz, type AnalysisStats, type Finding, type Pt } from '@returnpath/core';
+import { AnalysisAborted, parseCurrents, parseHz, type AnalysisStats, type DcReturnScore, type Finding, type NarrowCopper, type Pt } from '@returnpath/core';
 import extensionConfig from '../extension.json' with { type: 'json' };
 import { isPanelBusy, setPanelBusy } from './panel';
 import { beginRun, checkpoint, endRun, failRun, isRunning, log, logFilePath, recordResult, TimedOut, withTimeout } from './runner';
@@ -86,6 +86,14 @@ export interface PublicHfResult {
 		lengthMm: number;
 		deductions: { points: number; text: string; fix: string; at: Pt }[];
 		findings: { type: string; at: Pt; value: string; grade: string; text: string }[];
+		/**
+		 * The driver's supply pin (`U2.6`) and decap the push-pull edge was graded through. `source`
+		 * says whether each came from the board info (`given`) or was picked from the copper;
+		 * `rejected` lists board-info values that do not fit this driver and were ignored.
+		 */
+		loop?: { supplyPin?: string; supplyNet?: string; decap?: string; source: { supplyPin: 'given' | 'picked'; decap: 'given' | 'picked' }; rejected?: string[] };
+		/** Receivers named in the board info, and whether each part (and pin, when given) is on the net. */
+		receivers?: { part: string; pin?: string; found: boolean }[];
 		/** Narrow spots this net's return shares with nets checked before it, and the nets each is shared with. */
 		chokePoints: { at: Pt; width: number; nets: string[] }[];
 		/** The part of `deductions` those choke points cost. */
@@ -117,6 +125,14 @@ export interface PublicDcResult {
 		residual: number;
 	}[];
 	streamlines: { supply: number; ret: number };
+	/**
+	 * How well the current comes back, 100 / (1 + P) as for HF: the worst ground offset between parts
+	 * that share a signal, the supply route's loop (solved as a signal's return), and the rail's
+	 * ground-current drop along the returns of nets checked for HF. Absent in focus runs.
+	 */
+	returnScore?: DcReturnScore;
+	/** Copper too narrow for its current at a 10°C rise (IPC-2221), on the rail and the ground, worst first. */
+	narrow: (NarrowCopper & { layerName?: string })[];
 	markers: number;
 	warnings: string[];
 }

@@ -4,7 +4,7 @@
 // both layers. The line is the raster path, drawn straight, with no spline.
 import type { ChainResult, Finding, ReturnRoute, Severity, ViaResult } from './analyze.js';
 import { isGroundNet, returnPads } from './dc/rails.js';
-import { driverLoop, isPassive, type DriverLoop } from './driver.js';
+import { driverLoop, isPassive, type DriverLoop, type LoopHints } from './driver.js';
 import { add, dist, distToPaths, len, mul, Polyline, sub } from './geom.js';
 import type { Steps } from './budget.js';
 import { solveReturnCost } from './returncost.js';
@@ -68,6 +68,8 @@ export interface ReturnPath {
 export interface DriverOptions {
   /** Designators of the parts that drive the net; none means only the per-end pins are drawn. */
   drivers?: string[];
+  /** Driver pin, supply pin and decap named in the board info. */
+  loop?: LoopHints;
   /** Driver pin → decap → driver pin path length, mm. */
   driverDecap: { good: number; warn: number };
   /** Widest trace-edge-to-pour gap a coplanar return is drawn across, mm. */
@@ -228,7 +230,7 @@ export function* buildReturnPath(board: Board, net: string, chains: ChainResult[
       findings.push({ severity: 'ok', kind: 'driver-loop', message: `${d} (driver): supply loop unknown`, at: chains[0]?.chain.pts[0] ?? { x: 0, y: 0 } });
       continue;
     }
-    const loop = driverLoop(board, d, net, refNet);
+    const loop = driverLoop(board, d, net, refNet, opts.loop);
     if (!loop?.refPin) continue;
     drivers.push(loop);
     const toGround = isGroundNet(refNet);

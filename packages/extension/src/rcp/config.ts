@@ -379,6 +379,15 @@ function parseNetInfoEntry(raw: unknown, idx: number): NetInfo {
   if (obj.receivers !== undefined) {
     out.receivers = parseStringArray(obj.receivers, `boardInfo.nets[${idx}].receivers`);
   }
+  // `supplyPin` / `decap` (one) or `supplyPins` / `decaps` (several): the loop the push-pull edge
+  // closes through, instead of the pick from the copper. Supply pins are `part.pin`, or the pin
+  // number alone when the net has one driver.
+  // `null` or `[]` clears a value saved before, so the copper picks again.
+  for (const [one, many] of [['supplyPin', 'supplyPins'], ['decap', 'decaps']] as const) {
+    const raw = obj[many] !== undefined ? obj[many] : obj[one];
+    if (raw === undefined) continue;
+    out[many] = raw === null ? [] : typeof raw === 'string' ? [raw.trim()].filter(Boolean) : parseStringArray(raw, `boardInfo.nets[${idx}].${many}`);
+  }
   if (obj.diffPartner !== undefined) {
     const dp = nonEmptyString(obj.diffPartner);
     if (!dp) throw new Error(`Invalid "boardInfo.nets[${idx}].diffPartner": expected a non-empty string.`);

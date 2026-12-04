@@ -126,6 +126,7 @@
 	"    kind: ${1}.": "    kind（类型）：${1}。",
 	"    speed in Hz: 400k, 8 MHz, 115200. Several driver parts separated by ;, or none for a net without a driver.": "    speed 单位为 Hz：400k、8 MHz、115200。多个驱动器件用 ; 分隔，无驱动的网络填 none。",
 	"    reference: the intended return reference, such as GND on In1. target: an impedance or length target.": "    reference：预期的回流参考，例如 GND on In1。target：阻抗或长度目标。",
+	"    receivers, supply_pin: part or part.pin (U4.3), several separated by ;. supply_pin and decap name the supply pin and decap that close a push-pull driver's loop; left empty, they are picked from the copper.": "    receivers、supply_pin：器件或 器件.引脚（U4.3），多个用 ; 分隔。supply_pin 和 decap 指定推挽驱动器回路闭合所经的电源引脚和去耦电容；留空则根据铜皮自动选取。",
 	"row = load: one load on a power rail.": "row = load：电源轨上的一个负载。",
 	"    net: the rail. voltage in V: 3.3 or 3V3. Currents: 150mA, or amps such as 0.15.": "    net：电源轨。voltage 单位为 V：3.3 或 3V3。电流：150mA，或以安培为单位，如 0.15。",
 	"row = layer: one copper layer.": "row = layer：一个铜层。",
@@ -156,5 +157,6 @@
 	"No saved score for ${1}. Run HF check first.": "没有 ${1} 的已存评分。请先运行 HF 检查。",
 	"${1} nets. Scores only ranks them with a coarser grid and no overlay; that is the faster check. Trace on a score in the panel then draws one net. A full check solves each return path as usual (up to 60 s each) and draws the last one.": "${1} 个网络。仅评分用更粗的网格排序且不画叠加层，这是更快的检查。之后可在面板的评分上点 Trace 绘制一条。完整检查按通常方式求解每条回流路径（每个最多 60 秒）并绘制最后一条。",
 	"Scores only (faster, coarser grid, no overlay)": "仅评分（更快、更粗网格、无叠加层）",
-	"Full check (usual solver, overlay on the last net)": "完整检查（通常求解，在最后一条网络上绘制叠加层）"
+	"Full check (usual solver, overlay on the last net)": "完整检查（通常求解，在最后一条网络上绘制叠加层）",
+	"Return score ${1}/100 (${2}): ground offsets between parts that share signals, the supply route's loop, and the drop along the returns of nets checked for HF.": "回流评分 ${1}/100（${2}）：共享信号的器件之间的地电位差、电源走线的回路，以及做过 HF 检查的网络回流路径上的压降。"
 }

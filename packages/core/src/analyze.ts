@@ -1,3 +1,4 @@
+import type { LoopHints } from './driver.js';
 import { AnalysisAborted, runAsync, runSync, type RunOptions, type Steps } from './budget.js';
 import { isGroundNet, looksLikePowerNet } from './dc/rails.js';
 import { resolveNet } from './nets.js';
@@ -35,6 +36,8 @@ export interface AnalyzeOptions {
   driverDecap: { good: number; warn: number };
   /** Parts that drive the net (designators); see guessDrivers. */
   drivers?: string[];
+  /** Driver pin, supply pin and decap named in the board info (loopHintsOf). */
+  loop?: LoopHints;
   /** Extra return length round a gap, mm: below `ignore` the gap is not reported, below `warn` it is a warning. */
   slotDetour: { ignore: number; warn: number };
   /** Raster pitch of the return solve, mm. 3 mil. */

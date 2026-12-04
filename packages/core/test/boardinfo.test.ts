@@ -112,3 +112,14 @@ test('board info: parseReferenceNets extracts ground/reference nets from free-te
   assert.deepEqual(parseReferenceNets('48V_PGND on Inner2'), ['48V_PGND']);
   assert.deepEqual(parseReferenceNets(''), []);
 });
+
+test('supply_pin and decap columns round-trip, one value or a list', async () => {
+  const { parseBoardInfoCsv, formatBoardInfoCsv } = await import('../src/index.js');
+  const csv = 'row,net,driver_part,supply_pin,decap,receivers\nnet,SCK,U1;U2,U1.6;U2.30,C12;C40,U3.4\n';
+  const { info, warnings } = parseBoardInfoCsv(csv);
+  assert.deepEqual(warnings, []);
+  assert.deepEqual([info.nets[0].supplyPins, info.nets[0].decaps, info.nets[0].receivers], [['U1.6', 'U2.30'], ['C12', 'C40'], ['U3.4']]);
+  assert.deepEqual(parseBoardInfoCsv(formatBoardInfoCsv(info)).info, info);
+  // Header spellings.
+  assert.deepEqual(parseBoardInfoCsv('Row,Net,Supply Pin,Decoupling\nnet,SCK,6,C12\n').info.nets[0], { net: 'SCK', supplyPins: ['6'], decaps: ['C12'] });
+});

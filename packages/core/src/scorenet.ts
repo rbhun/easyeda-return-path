@@ -6,6 +6,7 @@ import { analyzeNet, type Analysis, type AnalyzeOptions } from './analyze.js';
 import type { RunOptions } from './budget.js';
 import { checkReturn, pointsOf, withoutChokes, worseEnd, type DriveType, type EdgeClass, type NetCheck, type PointLine } from './returncheck.js';
 import { sameNet } from './nets.js';
+import type { LoopHints } from './driver.js';
 import type { Board } from './types.js';
 
 /**
@@ -17,8 +18,8 @@ export function solveSets(drivers: readonly string[]): string[][] {
 }
 
 /** Scores the analyses `solveSets` asked for and keeps the worse end. */
-export function scoreSolved(board: Board, solved: { drivers: string[]; analysis: Analysis }[], props: { edge: EdgeClass; drive: DriveType }): { analysis: Analysis; check: NetCheck } {
-  const ends = solved.map((s) => ({ analysis: s.analysis, check: checkReturn(board, s.analysis, { driver: s.drivers[0], edge: props.edge, drive: props.drive }) }));
+export function scoreSolved(board: Board, solved: { drivers: string[]; analysis: Analysis }[], props: { edge: EdgeClass; drive: DriveType; loop?: LoopHints }): { analysis: Analysis; check: NetCheck } {
+  const ends = solved.map((s) => ({ analysis: s.analysis, check: checkReturn(board, s.analysis, { driver: s.drivers[0], edge: props.edge, drive: props.drive, ...(props.loop ? { loop: props.loop } : {}) }) }));
   const check = worseEnd(ends.map((e) => e.check));
   const analysis = ends.reduce((a, b) => (a.check.score <= b.check.score ? a : b)).analysis;
   return { analysis, check };
@@ -28,11 +29,11 @@ export function scoreSolved(board: Board, solved: { drivers: string[]; analysis:
 export function scoreNet(
   board: Board,
   net: string,
-  props: { drivers: readonly string[]; edge: EdgeClass; drive: DriveType },
+  props: { drivers: readonly string[]; edge: EdgeClass; drive: DriveType; loop?: LoopHints },
   options: Partial<AnalyzeOptions> = {},
   run: RunOptions = {},
 ): { analysis: Analysis; check: NetCheck } {
-  const solved = solveSets(props.drivers).map((drivers) => ({ drivers, analysis: analyzeNet(board, net, { ...options, drivers }, run) }));
+  const solved = solveSets(props.drivers).map((drivers) => ({ drivers, analysis: analyzeNet(board, net, { ...options, drivers, ...(props.loop ? { loop: props.loop } : {}) }, run) }));
   return scoreSolved(board, solved, props);
 }
 

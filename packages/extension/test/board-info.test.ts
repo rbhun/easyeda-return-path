@@ -67,7 +67,7 @@ test('Load Board Info shows the CSV format before the file is picked, and can sa
 	const text = help[0].prompt;
 	for (const part of [
 		/board info of Demo board/,
-		/row = net: .*\n {4}net, kind, protocol, speed, driver_part, driver_pin, driver_pin_name, receivers, diff_partner, reference, target, notes\n {4}kind: clock, data, bus, diff pair, power, ground, analog, control\./,
+		/row = net: .*\n {4}net, kind, protocol, speed, driver_part, driver_pin, driver_pin_name, receivers, supply_pin, decap, diff_partner, reference, target, notes\n {4}kind: clock, data, bus, diff pair, power, ground, analog, control\./,
 		/speed in Hz: 400k, 8 MHz, 115200/,
 		/row = load: .*\n {4}net, voltage, source_part, source_pin, load_part, load_pin, typical_current, peak_current, notes\n.*voltage in V.*150mA, or amps/,
 		/row = layer: .*\n {4}layer, pours, splits, notes/,

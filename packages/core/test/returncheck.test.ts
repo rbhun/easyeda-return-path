@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
 import { test } from 'node:test';
-import { analyzeNet, assignChokes, checkReturn, chokeBreakdown, withoutChokes, dropCheck, guessDrive, guessEdge, rect, viewOf, withProps, worseEnd, type Analysis, type Board, type NetCheck, type Pad, type Path } from '../src/index.js';
+import { analyzeNet, assignChokes, checkReturn, loopHintsOf, chokeBreakdown, withoutChokes, dropCheck, guessDrive, guessEdge, rect, viewOf, withProps, worseEnd, type Analysis, type Board, type NetCheck, type Pad, type Path } from '../src/index.js';
 
 const TOP = 1;
 const BOT = 2;
@@ -531,4 +531,59 @@ test('dropCheck removes that net and a choke that no longer joins two nets', () 
 	assert.deepEqual(kept[0].chokes[0].nets, ['SIG', 'THIRD']);
 	assert.match(kept[0].terms.find((t) => t.kind === 'choke')!.text, /THIRD/);
 	assert.doesNotMatch(kept[0].terms.find((t) => t.kind === 'choke')!.text, /OTHER/);
+});
+
+test('board-info supply pin and decap override the pick, are reported, and change the grade', () => {
+  const forward: Path = [{ x: 0, y: 0 }, { x: 10, y: 0 }];
+  const ret: Path = [{ x: 0, y: 0 }, { x: 10, y: 0 }];
+  const { board, analysis } = bare(forward, ret, 0.2);
+  board.components = [
+    { id: 'u1', designator: 'U1', at: { x: 0, y: 0 }, rotation: 0, layer: TOP, padIds: ['s', 'g', 'va', 'vb', 'g2'] },
+    { id: 'c1', designator: 'C1', at: { x: 9, y: 0 }, rotation: 0, layer: TOP, padIds: ['c1a', 'c1b'] },
+    { id: 'c2', designator: 'C2', at: { x: 1, y: 1 }, rotation: 0, layer: TOP, padIds: ['c2a', 'c2b'] },
+    { id: 'r1', designator: 'R1', at: { x: 3, y: 3 }, rotation: 0, layer: TOP, padIds: ['r1a', 'r1b'] },
+  ];
+  const pad = (id: string, net: string, at: { x: number; y: number }, num: string, comp: string): Pad => ({
+    id, net, layer: TOP, number: num, at, shape: [], holeDiameter: 0, componentId: comp, pinName: num,
+  });
+  board.pads = [
+    pad('s', 'SIG', { x: 0, y: 0 }, '1', 'u1'),
+    pad('g', 'GND', { x: 0, y: -1 }, '2', 'u1'),
+    pad('va', '3V3', { x: 0.3, y: 0.3 }, '3', 'u1'),
+    pad('vb', '3V3', { x: 8, y: 0 }, '4', 'u1'),
+    // A second GND pin beside pin 4, as on a real IC: each supply pin has its ground neighbour.
+    pad('g2', 'GND', { x: 8, y: -0.5 }, '5', 'u1'),
+    pad('c1a', '3V3', { x: 8.4, y: 0.4 }, '1', 'c1'),
+    pad('c1b', 'GND', { x: 9.2, y: 0.4 }, '2', 'c1'),
+    pad('c2a', '3V3', { x: 0.6, y: 0.6 }, '1', 'c2'),
+    pad('c2b', 'GND', { x: 0.4, y: -0.6 }, '2', 'c2'),
+    pad('r1a', '3V3', { x: 3, y: 3 }, '1', 'r1'),
+    pad('r1b', 'SIG', { x: 3, y: 4 }, '2', 'r1'),
+  ];
+  board.vias = [{ id: 'gv', net: 'GND', at: { x: 0, y: -0.8 }, drill: 0.2, diameter: 0.4, stitching: true }];
+  const run = (info?: { supplyPins?: string[]; decaps?: string[] }) => {
+    const loop = loopHintsOf(info && { net: 'SIG', driver: { parts: ['U1'] }, ...info });
+    return checkReturn(board, analysis, { driver: 'U1', edge: 'normal', drive: 'push-pull', ...(loop ? { loop } : {}) });
+  };
+
+  // From the copper: the shortest pin → cap → pin path, C2 at pin 3.
+  const picked = run();
+  assert.deepEqual(picked.loop, { supplyPin: 'U1.3', supplyNet: '3V3', decap: 'C2', source: { supplyPin: 'picked', decap: 'picked' } });
+
+  // Supply pin named (bare number, one driver): the decap is the nearest to that pin.
+  assert.deepEqual(run({ supplyPins: ['4'] }).loop, { supplyPin: 'U1.4', supplyNet: '3V3', decap: 'C1', source: { supplyPin: 'given', decap: 'picked' } });
+
+  // Decap named: used, and measured to the rail pin it sits beside.
+  assert.deepEqual(run({ decaps: ['C1'] }).loop, { supplyPin: 'U1.4', supplyNet: '3V3', decap: 'C1', source: { supplyPin: 'picked', decap: 'given' } });
+
+  // Both named, and far apart: the override is graded as given, so the score drops.
+  const forced = run({ supplyPins: ['U1.4'], decaps: ['C2'] });
+  assert.deepEqual(forced.loop?.source, { supplyPin: 'given', decap: 'given' });
+  assert.match(forced.closures.find((c) => c.kind === 'vdd')!.text, /C2 is \d/);
+  assert.ok(forced.score < picked.score, `named far decap ${forced.score} vs picked ${picked.score}`);
+
+  // Values that do not fit this driver are reported and the copper picks instead.
+  const bad = run({ supplyPins: ['U1.9'], decaps: ['R1', 'C9'] });
+  assert.deepEqual(bad.loop, { supplyPin: 'U1.3', supplyNet: '3V3', decap: 'C2', source: { supplyPin: 'picked', decap: 'picked' }, rejected: ['U1.9', 'R1', 'C9'] });
+  assert.equal(bad.score, picked.score);
 });
