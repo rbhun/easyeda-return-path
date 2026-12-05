@@ -41,12 +41,15 @@ The result shows:
 
 ### DC check (power rails)
 
-For power rails. A short wizard asks which rail and ground to solve, confirms the source and the loads, and takes the load currents (a total current shared between the loads, or a value per load). It then solves the rail and its ground and shows:
+For power rails. A short wizard asks which rail and ground to solve, confirms the source and the loads, and takes the load currents (a total current shared between the loads, or a value per load). It then solves the rail and its ground and reports:
 
-- the voltage drop from the source to each load;
-- one current streamline per load, supply and return;
-- the bottleneck, and any track, pour neck or via narrower than IPC-2221 allows for its current at a 10 °C rise;
-- a **return score**: ground offset between parts that exchange signals, how well each load's switching current can return under its supply route, and how much the rail's ground current disturbs the returns of nets you checked before.
+- **Voltage drop.** The voltage lost in the copper from the source to each load, on the supply side and the ground side, with the largest first. Compare it with what your loads can tolerate; the extension reports the drop but does not judge it.
+- **Current paths.** One streamline per load showing where that load's current flows, supply and return, coloured by layer, with a circle where it changes layer.
+- **Choke (bottleneck).** The point where the current is most crowded, away from the pads and vias where crowding is expected. It is marked with a red circle. When it is in a pour, the extension measures the width of the neck across the flow and the current through it.
+- **Current against copper width.** Every track, pour neck and via that carries more than 20 mA is checked against IPC-2221 for a 10 °C temperature rise. A track or neck is reported when it is narrower than about 85% of the width IPC-2221 needs for its current. A via is reported when its current is more than 1.25 times what its barrel allows. Each warning gives the width, the current, and the width or current IPC-2221 allows, worst first.
+- **Return score.** Ground offset between parts that exchange signals, how well each load's switching current can return under its supply route, and how much the rail's ground current disturbs the returns of nets you checked before.
+
+Without load currents, drops and currents are given per amp of total load.
 
 If you pick a ground net or power rail for an HF check, it explains why that does not fit and offers the DC check for that rail instead.
 
@@ -106,7 +109,12 @@ The net is then graded on five things:
 
 Each finding becomes a penalty weighted by the net's edge speed (faster edges reach higher frequencies, so the same loop costs more). The score is 100 / (1 + total penalty).
 
-**DC check.** The rail's copper and its ground are meshed and solved as a resistor network (conjugate gradient). The extension then traces one current streamline per load, finds the bottleneck, and compares each track, pour neck and via with the IPC-2221 width for its current.
+**DC check.** The rail's copper and its ground copper are rasterised, layer by layer, into a resistor network. Each cell is joined to its neighbours by the sheet conductance of its layer's copper (conductivity × thickness, from the stackup; 35 µm outer and 17.5 µm inner by default), and via and plated-hole barrels join the layers. The source pads are held at 0 V and each load pad draws its current (or returns it, on the ground side). The network is solved with a preconditioned conjugate-gradient solver, which gives the voltage at every cell and the current density everywhere.
+
+- The **drop** is the voltage at each load's pads relative to the source.
+- The **choke** is the cell with the highest current density, ignoring the crowding next to pads and vias.
+- **Streamlines** are traced from each load solved on its own, so one load's current does not bend another's line.
+- **Widths** use the IPC-2221 chart formula, I = k · ΔT^0.44 · A^0.725, with A the copper cross-section in mil², ΔT = 10 °C, and k = 0.048 on outer layers or 0.024 on inner layers. A track's current is the median along it. A via barrel's cross-section uses an assumed plating thickness of 25 µm.
 
 ## Commands for AI agents and other extensions
 

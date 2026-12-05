@@ -2,6 +2,10 @@
 
 Every change raises the patch number (`0.1.x`) and adds an entry here, newest first. The major and minor numbers change only when the owner declares a milestone; that entry's heading then ends with `- Milestone: <name>`. One version covers the whole repository: `packages/extension/extension.json` and every workspace `package.json` carry it, and the `.eext` file name includes it. `npm run check:version` checks this, and CI checks on pull requests that only the patch number went up (unless a milestone is declared).
 
+## [0.1.134] - 2026-12-05
+
+- **The user guide describes the DC check in full:** the voltage drop to each load (supply and ground side, reported, not judged), the choke (densest current away from pads and vias, with the neck width and its current in a pour), and the current-against-width check (IPC-2221 at a 10 °C rise for tracks, pour necks and vias over 20 mA; a track or neck under about 85% of the width it needs, or a via over 1.25 times its barrel's current). "How the solver works" now explains the resistor network (sheet conductance from the stackup, via barrels, sources at 0 V, conjugate gradients), how drop, choke and streamlines come from it, and the IPC-2221 formula with its constants and the 25 µm plating assumed for vias.
+
 ## [0.1.133] - 2026-12-05
 
 - **The user guide (the extension's README.md) explains how the solver works:** the 3 mil ground-copper grid, the least-loop-area search and its d/h step cost, layer changes only at ground vias, the h² and 9h² detour limits, the ±h and ±3h bands, the five graded terms and the 100 / (1 + P) score, and the DC resistor-network solve.
