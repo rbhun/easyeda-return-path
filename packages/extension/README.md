@@ -1,6 +1,6 @@
-# @returnpath/extension
+# Return Path Visualizer
 
-EasyEDA Pro extension built on the official [pro-api-sdk](https://github.com/easyeda/pro-api-sdk) template (1.6.31). It runs the shared geometry core (`@returnpath/core`) on the open PCB and draws the result as a temporary overlay.
+EasyEDA Pro extension built on the official [pro-api-sdk](https://github.com/easyeda/pro-api-sdk) template (1.6.31). It runs the shared geometry core (`packages/core` in the repository) on the open PCB and draws the result as a temporary overlay.
 
 ## Use
 
@@ -415,7 +415,7 @@ Every run writes its phases to the EasyEDA log panel, prefixed `[ReturnPath]`: b
 - **Debug mode:** in that console, run `window.location.href = 'https://client/editor?cll=debug'` (desktop) or open `https://pro.easyeda.com/editor?cll=debug` (browser). Extensions can then print to the console.
 - If an extension breaks the editor, `?safetyMode=true` in the editor URL starts it with extensions disabled.
 
-Sources: [Invoking the Extension API](https://prodocs.easyeda.com/en/api/guide/invoke-apis.html) (debug mode, F12 ×3 on the client), [Desktop Client FAQ](https://prodocs.easyeda.com/en/faq/client/) (right-click menu → Developer tools), [Other FAQs](https://prodocs.easyeda.com/en/faq/others/), [Error Handling](https://prodocs.easyeda.com/en/api/guide/error-handling.html) (safety mode), and the `SYS_Log.add` docs in `@jlceda/pro-api-types`.
+Sources: [Invoking the Extension API](https://prodocs.easyeda.com/en/api/guide/invoke-apis.html) (debug mode, F12 ×3 on the client), [Desktop Client FAQ](https://prodocs.easyeda.com/en/faq/client/) (right-click menu → Developer tools), [Other FAQs](https://prodocs.easyeda.com/en/faq/others/), [Error Handling](https://prodocs.easyeda.com/en/api/guide/error-handling.html) (safety mode), and the `SYS_Log.add` docs in the `pro-api-types` package from JLCEDA.
 
 ## Limits of this first version
 

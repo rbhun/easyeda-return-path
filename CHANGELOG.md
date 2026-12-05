@@ -2,6 +2,13 @@
 
 Every change raises the patch number (`0.1.x`) and adds an entry here, newest first. The major and minor numbers change only when the owner declares a milestone; that entry's heading then ends with `- Milestone: <name>`. One version covers the whole repository: `packages/extension/extension.json` and every workspace `package.json` carry it, and the `.eext` file name includes it. `npm run check:version` checks this, and CI checks on pull requests that only the patch number went up (unless a milestone is declared).
 
+## [0.1.131] - 2026-12-05
+
+The marketplace upload warned about private email information in the extension files. There was no address in the package, but its CHANGELOG.md was this whole file: names of the people who reported a problem and their home folders, and npm scopes like `@returnpath/core`, which an address check can mistake for one.
+
+- **The `.eext` gets a short CHANGELOG.md** (`build/changelog.ts`, run by the prebuild): the newest 10 versions with a link to the full history, home folders shown as `~`, reporters' names taken out, and npm scopes written without the `@`. This file is unchanged.
+- **The extension README** no longer names npm scopes.
+
 ## [0.1.130] - 2026-12-05
 
 The EasyEDA extension marketplace refused the `.eext`: "Please describe update details in CHANGELOG.md".

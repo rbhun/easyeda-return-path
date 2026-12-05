@@ -1,12 +1,12 @@
 {
   "name": "@returnpath/extension",
-  "version": "0.1.130",
+  "version": "0.1.131",
   "description": "EasyEDA Pro extension: return-path overlay for the selected net",
   "private": true,
   "type": "module",
   "license": "Apache-2.0",
   "scripts": {
-    "prebuild": "node -e \"for (const f of ['LICENSE', 'NOTICE', 'CHANGELOG.md']) require('node:fs').copyFileSync('../../' + f, f)\"",
+    "prebuild": "node -e \"for (const f of ['LICENSE', 'NOTICE']) require('node:fs').copyFileSync('../../' + f, f)\" && tsx ./build/changelog.ts",
     "compile": "rimraf ./dist/ && tsx ./config/esbuild.prod.ts",
     "build": "npm run compile && tsx ./build/packaged.ts",
     "debug": "tsx ./build/dev.ts",
@@ -15,11 +15,11 @@
     "test": "tsx --test test/*.test.ts"
   },
   "dependencies": {
-    "@returnpath/core": "0.1.130"
+    "@returnpath/core": "0.1.131"
   },
   "devDependencies": {
     "@jlceda/pro-api-types": "^0.4.30",
-    "@returnpath/cli": "0.1.130",
+    "@returnpath/cli": "0.1.131",
     "@types/fs-extra": "^11.0.4",
     "@types/node": "^26.6.10",
     "@types/ws": "^8.5.13",

@@ -1,6 +1,6 @@
 {
   "name": "@returnpath/core",
-  "version": "0.1.130",
+  "version": "0.1.131",
   "description": "Return-path geometry core: reference copper, coverage, detours and via returns. No I/O, no Node or DOM APIs.",
   "private": true,
   "type": "module",
