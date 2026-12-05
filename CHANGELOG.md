@@ -2,6 +2,13 @@
 
 Every change raises the patch number (`0.1.x`) and adds an entry here, newest first. The major and minor numbers change only when the owner declares a milestone; that entry's heading then ends with `- Milestone: <name>`. One version covers the whole repository: `packages/extension/extension.json` and every workspace `package.json` carry it, and the `.eext` file name includes it. `npm run check:version` checks this, and CI checks on pull requests that only the patch number went up (unless a milestone is declared).
 
+## [0.1.132] - 2026-12-05
+
+The README in the `.eext`, the one the marketplace shows and reviews, was the developer guide: it began with an npm build and was two thirds agent-bridge reference.
+
+- **A user guide is now the extension's README.md:** what the extension shows and why it matters, requirements, getting started, the HF and DC checks, how to read the score, findings and drawing, the panel buttons, board info, limits, and where to report problems. It points to GitHub for the agent bridge and the build.
+- **The developer guide moved to `packages/extension/DEVELOPER.md`**, unchanged apart from its title, and is left out of the `.eext`. The root README links both.
+
 ## [0.1.131] - 2026-12-05
 
 The marketplace upload warned about private email information in the extension files. There was no address in the package, but its CHANGELOG.md was this whole file: names of the people who reported a problem and their home folders, and npm scopes like `@returnpath/core`, which an address check can mistake for one.
