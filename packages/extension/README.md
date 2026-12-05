@@ -88,9 +88,53 @@ Some things the board cannot tell: what a net is for, its exact speed, which par
 
 If the editor freezes or a check fails, reopen EasyEDA Pro and choose **Return Path → Show Saved Log...**. It shows the last steps (the last line names the step that hung) and can save the full log to a file. Please attach it to a report at https://github.com/rbhun/easyeda-return-path/issues.
 
-## For developers and AI agents
+## How the solver works
 
-The extension also answers commands from other extensions and AI agents over EasyEDA's extension message bus (list nets, run checks, read results), without editing the PCB. The developer guide, with the command reference and build instructions, is at https://github.com/rbhun/easyeda-return-path/blob/main/packages/extension/DEVELOPER.md.
+**HF check.** The ground copper on every layer (poured fills, ground tracks and ground pads) is turned into a grid of 3 mil (0.076 mm) cells. Cells without ground copper cannot be crossed. The return can change layer only at a ground via or a through-hole ground pad that touches ground on both layers.
+
+The solver then searches this grid for the path of least loop area, from the driving part's ground pin to the far end of the trace. Each step costs a little plus d/h, where d is the distance from the signal trace and h is the dielectric height to that plane (read from the stackup). Following the trace is almost free, and every shortcut or detour pays for the area it encloses. The result is one line: where the bulk of the return current flows.
+
+Where the line leaves the trace, the extra area decides what is reported. Detours under h² are drawn back onto the trace. From h² up to 9h² they are kept, and at 9h² and above they are flagged as a cut with their area. The return current spreads beside the line as (2/π)·atan(d/h), so half of it lies within ±h and about 80% within ±3h. Those are the bands drawn either side of the trace.
+
+The net is then graded on five things:
+
+- **deviation**: loop area added where the return leaves the trace;
+- **transitions**: layer changes where the nearest ground via is far from the signal via;
+- **closure**: how the loop closes at each end (the driver's ground pin, and for push-pull outputs its supply pin and decoupling capacitor);
+- **chokes**: stretches with less reference copper under the trace than the return needs;
+- **unreached**: parts of the trace where no ground path exists at all.
+
+Each finding becomes a penalty weighted by the net's edge speed (faster edges reach higher frequencies, so the same loop costs more). The score is 100 / (1 + total penalty).
+
+**DC check.** The rail's copper and its ground are meshed and solved as a resistor network (conjugate gradient). The extension then traces one current streamline per load, finds the bottleneck, and compares each track, pour neck and via with the IPC-2221 width for its current.
+
+## Commands for AI agents and other extensions
+
+The extension serves eleven commands on EasyEDA's public extension message bus (`eda.sys_MessageBus.rpcCallPublic`). They work from another extension or from an AI agent through an EasyEDA MCP bridge such as [easyeda-mcp-pro](https://github.com/oaslananka/easyeda-mcp-pro) (its `easyeda_extension_call` tool).
+
+None of them edit copper, nets or the undo history. Settings go to the extension's own storage, and drawings are temporary markers. Lengths and coordinates are in millimetres. Every reply is plain JSON, either `{ "ok": true, "data": … }` or `{ "ok": false, "error": "…" }`.
+
+| Command | What it does |
+| --- | --- |
+| `mcp.rcp.info` | Version, open PCB, copper layers and stackup, default rules, and the list of commands. |
+| `mcp.rcp.listNets` | The board's nets, page by page: tracks, vias, layers, length, and whether each is power, ground or poured (power and ground left out unless asked). |
+| `mcp.rcp.checkNet` | Quick geometry check of one net: split crossings, voids or missing reference plane under it, running near a plane edge, reference net changes, and layer changes without a nearby return via. |
+| `mcp.rcp.probeCopper` | Which nets' copper is at a point on a layer (tracks, pours, fills). |
+| `mcp.rcp.showFindings` | Draw given findings on the board as markers, optionally zooming to them. |
+| `mcp.rcp.clearMarkers` | Remove every Return Path marker. |
+| `mcp.rcp.getConfig` | Read board info, rules, HF and DC defaults, overlay style, last run and any running job. |
+| `mcp.rcp.setConfig` | Update those settings (merge or replace). |
+| `mcp.rcp.startAnalysis` | Start a full HF check (`kind: "hf"`, net, speed, drivers) or DC check (`kind: "dc"`, rail, ground, source, loads and currents). Returns the result if it finishes within `waitMs`, otherwise a job to poll. A `requestId` makes retries safe. |
+| `mcp.rcp.getAnalysis` | Poll a job (with optional long-poll) or list recent jobs. |
+| `mcp.rcp.cancelAnalysis` | Stop a running job. |
+
+For example, a full HF check of one net:
+
+```json
+{ "topic": "mcp.rcp.startAnalysis", "message": { "kind": "hf", "net": "USB_DP", "requestId": "hf-usb-dp-1", "waitMs": 15000 } }
+```
+
+Request and reply fields, bridge setup and the build are in the developer guide: https://github.com/rbhun/easyeda-return-path/blob/main/packages/extension/DEVELOPER.md.
 
 ## License
 

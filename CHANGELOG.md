@@ -2,6 +2,11 @@
 
 Every change raises the patch number (`0.1.x`) and adds an entry here, newest first. The major and minor numbers change only when the owner declares a milestone; that entry's heading then ends with `- Milestone: <name>`. One version covers the whole repository: `packages/extension/extension.json` and every workspace `package.json` carry it, and the `.eext` file name includes it. `npm run check:version` checks this, and CI checks on pull requests that only the patch number went up (unless a milestone is declared).
 
+## [0.1.133] - 2026-12-05
+
+- **The user guide (the extension's README.md) explains how the solver works:** the 3 mil ground-copper grid, the least-loop-area search and its d/h step cost, layer changes only at ground vias, the h² and 9h² detour limits, the ±h and ±3h bands, the five graded terms and the 100 / (1 + P) score, and the DC resistor-network solve.
+- **It lists the 11 `mcp.rcp.*` bridge commands** with what each does, the JSON reply envelope, an example call, and a link to the developer guide for the request and reply fields.
+
 ## [0.1.132] - 2026-12-05
 
 The README in the `.eext`, the one the marketplace shows and reviews, was the developer guide: it began with an npm build and was two thirds agent-bridge reference.
