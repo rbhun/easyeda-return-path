@@ -2,6 +2,13 @@
 
 Every change raises the patch number (`0.1.x`) and adds an entry here, newest first. The major and minor numbers change only when the owner declares a milestone; that entry's heading then ends with `- Milestone: <name>`. One version covers the whole repository: `packages/extension/extension.json` and every workspace `package.json` carry it, and the `.eext` file name includes it. `npm run check:version` checks this, and CI checks on pull requests that only the patch number went up (unless a milestone is declared).
 
+## [0.1.129] - 2026-12-05
+
+The return to each corner of a trace was chosen for that stretch alone, so where the next stretch ran over another plane it reached the corner on the wrong one and zig-zagged to a via and back.
+
+- **One-leg look-ahead in the solver.** At each middle corner the search plans the leg to the corner and the leg after it together, the second costed against the next stretch, and keeps only the first; if no second leg is found the plain search runs. The corner's goal is chosen by separation: every plane no farther from the trace than a coplanar return beside it counts, and the trace's own layer only where that coplanar return is about the nearest, so on 2-layer boards the coplanar return is kept. Signal vias stay hard stops. On PCB1: INT 59 → 91, RAD_IRQ 8 → 27, RAD_SDA 21 → 39, RAD_SCL 17 → 35, SWO 35 → 46; spurs 122 → 108, mean 85.1 → 85.7. SWCLK 72 → 56: at the JTAG end the return now drops to the Bottom pour about 1.5 mm before the signal via, under a Top stretch.
+- **Tests:** real-board floors for INT (85, was 55), RAD_IRQ, RAD_SDA and RAD_SCL; TIMER's floor 35 → 30 (coplanar round two vias near C76 and a walk round R34's via on Inner2); the copper-fix example is MOD_GPIO, since INT no longer needs a fix; the demo board's CLK has two 0.24 mm² walks round signal-via antipads (12 findings), which the slot-detour check ignores.
+
 ## [0.1.128] - 2026-12-04
 
 Trying fixes made every HF check of a net below Good two to five times slower.

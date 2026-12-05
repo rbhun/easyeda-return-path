@@ -39,7 +39,9 @@ test('menu action reads the board through the API and draws temporary markers', 
 	assert.equal(mock.messages.length, 1);
 	assert.deepEqual(mock.messages[0].split('\n').filter(l => l.startsWith('[')), expected);
 	assert.match(mock.messages[0], /^Return paths: \d+\/100 — (Good|Fair|Needs work)\./);
-	assert.match(mock.messages[0], /^CLK: 10 finding\(s\)/m);
+	// Ten findings, and two 0.2 mm² walks round the signal vias' antipads now the return runs under
+	// the Bottom stretch instead of cutting the corner to the stitching via.
+	assert.match(mock.messages[0], /^CLK: 12 finding\(s\)/m);
 	assert.match(mock.messages[0], /Current drawn where it flows, in the colour of the copper layer it flows in\. Forward \(the signal trace\): Top Layer yellow, Bottom Layer green, with a circle on each via it passes through\. Return: Inner1 blue, Inner2 blue; on the trace where it runs in the copper of another layer, beside it in a pour on the trace's own layer\. White lines ±h from the trace bound half the return current in the plane under it\. Dashed white: hop between layers or into a part .*red over the trace: it crosses a gap, or has less than half the reference copper it needs/);
 	assert.match(mock.messages[0], /^CLK: clock at 16 MHz\. Edges ≈ 2\.0 ns .* it acts as a transmission line/m);
 	const pick = mock.wizardPages.find(p => /^Nets to check and each one/.test(p.prompt))!;
@@ -380,7 +382,7 @@ test('net names in another letter case are the same net, as in EasyEDA: the sele
 	await ext.showReturnPath();
 	assert.deepEqual(mock.wizardPages.find(p => p.kind === 'nets')?.value, ['CLK'], 'the selected clk is the board net CLK');
 	assert.match(mock.messages[0], /^Return paths: \d+\/100 — (Good|Fair|Needs work)\./);
-	assert.match(mock.messages[0], /^CLK: 10 finding\(s\)/m);
+	assert.match(mock.messages[0], /^CLK: 12 finding\(s\)/m);
 	assert.deepEqual(mock.messages[0].split('\n').filter(l => l.startsWith('[')), expected);
 	assert.match(mock.messages[0], /warning: Net hygiene: nets CLK and clk differ only in case; probably merged by EasyEDA, rename for clarity\./);
 	assert.match(mock.messages[0], /warning: Net hygiene: nets GND and gnd differ only in case; probably merged by EasyEDA, rename for clarity\./);

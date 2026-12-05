@@ -1031,9 +1031,9 @@ export function* solveReturnCost(board: Board, signal: string, ref: Map<number, 
   const steps: [number, number][] = [
     [1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1],
   ];
-  const gScore = new Float64Array(layers.length * N);
+  const gScore = new Float64Array(2 * layers.length * N);
   gScore.fill(Infinity);
-  const parent = new Int32Array(layers.length * N);
+  const parent = new Int32Array(2 * layers.length * N);
   parent.fill(-1);
   const touched: number[] = [];
   const wipe = () => {
@@ -1050,7 +1050,7 @@ export function* solveReturnCost(board: Board, signal: string, ref: Map<number, 
   // Every layer whose nearest cell is about as close counts, so the search, which prices the
   // plane's distance from the signal, picks the layer. Taking only the overall nearest cell let a
   // tie go to the first layer (Top), and the return was forced up there.
-  const goalsFor = (pt: Pt, maxDist: number, prefer?: number, stay: number[] = []): { nodes: Set<number>; slack: number } | null => {
+  const goalsFor = (pt: Pt, maxDist: number, prefer?: number, stay: number[] = [], ahead = false): { nodes: Set<number>; slack: number } | null => {
     const near: { li: number; c: number; d: number }[] = [];
     for (let li = 0; li < layers.length; li++) {
       let found = -1;
@@ -1086,6 +1086,24 @@ export function* solveReturnCost(board: Board, signal: string, ref: Map<number, 
     // when the nearer plane is worth it.
     const keep = pick.filter((n) => n.d <= bestD + Math.max(0.25, 2 * cell));
     for (const n of near) if (stay.includes(n.li) && layers[n.li].id !== prefer && !keep.includes(n) && n.d <= Math.max(0.3, bestD + 2 * cell)) keep.push(n);
+    // With a look-ahead (the search goes on to the next vertex before this leg is committed), every
+    // plane whose return here is no farther from the signal than a coplanar return beside it may
+    // end the leg: the next stretch decides which one. With coplanar copper at hand, a plane across
+    // the core (a 2-layer board's other side) is farther and stays out; with none, every plane
+    // counts and the cost, which charges a farther plane, picks.
+    if (ahead && prefer !== undefined) {
+      const pz = board.stackup.copper.find((l) => l.id === prefer)?.z ?? sigZ;
+      const sep = (n: { li: number; d: number }) => (layers[n.li].id === prefer ? n.d : Math.hypot(n.d, layers[n.li].z - pz));
+      const cop = Math.min(...near.filter((n) => layers[n.li].id === prefer).map(sep), Infinity);
+      const tol = Math.max(0.25, 2 * cell);
+      const sMin = Math.min(...near.map(sep));
+      for (const n of near) {
+        if (keep.includes(n)) continue;
+        // The signal's own layer only where the coplanar return is about the nearest there is.
+        const ok = layers[n.li].id === prefer ? cop <= sMin + tol : sep(n) <= cop + tol;
+        if (ok) keep.push(n);
+      }
+    }
     const nodes = new Set<number>();
     for (const { li, c } of keep) {
       const at = cellCentre(g, c % g.nx, Math.floor(c / g.nx));
@@ -1247,32 +1265,83 @@ export function* solveReturnCost(board: Board, signal: string, ref: Map<number, 
     const goalZ = board.stackup.copper.find((l) => l.id === goalLayer)?.z ?? sigZ;
     const nearer = layers.map((l, li) => li).filter((li) => layers[li].id !== goalLayer && Math.abs(layers[li].z - goalZ) <= 0.5);
     const onLayers = wi > 0 && nearer.length && nearer.every(scrap) ? [...new Set(frontier.map((f) => Math.floor(f / N)))] : [];
-    const goal = goalsFor(wp, reach, wi === 0 ? undefined : goalLayer, onLayers);
-    if (!goal) continue;
+    // One-leg look-ahead: the search runs on past this vertex to the next one (phase 1, costed
+    // against the next stretch) and only the leg to this vertex is kept. Solved alone, a leg forced
+    // onto the plane nearest here dived to a far ground via where that plane is cut along the next
+    // stretch, though another plane carried the return on. The goal here is still chosen by
+    // separation (goalsFor with `ahead`): a coplanar pour beside the trace beats a plane across the
+    // core, so a 2-layer board keeps its coplanar return. Not at the driver pin (the closure pick
+    // chose its layer) nor at the last vertex.
+    const next = wi > 0 && wi < waypoints.length - 1 ? waypoints[wi + 1] : undefined;
+    const ahead = next !== undefined && goalLayer !== undefined;
+    const plain = goalsFor(wp, reach, wi === 0 ? undefined : goalLayer, onLayers);
+    const wide = ahead ? goalsFor(wp, reach, goalLayer, onLayers, true) : null;
+    if (!plain) continue;
+    let goal1: { nodes: Set<number>; slack: number } | null = null;
+    let segs1: ReturnType<typeof stretch>[] = [];
+    if (ahead && next) {
+      const nextLayer = project(lines, { x: (wp.x + next.x) / 2, y: (wp.y + next.y) / 2 })?.line.layer;
+      const nVia = board.vias.find((v) => !!v.net && sameNet(v.net, signal) && dist(v.at, next) < cell);
+      const nReach = wi + 1 === waypoints.length - 1 ? 4 : nVia ? Math.max(0.3, nVia.diameter / 2 + 0.6) : 0.3;
+      if (nextLayer !== undefined) goal1 = goalsFor(next, nReach, nextLayer, [], true);
+      segs1 = [stretch(wp, next)];
+    }
+    const costAt1 = (li: number, p: Pt) => {
+      let best = Infinity;
+      for (const sg of segs1) {
+        const d = distPointSeg(p, sg.sa, sg.sb);
+        const dz = sg.dzl[li];
+        const c = dz <= sg.base + 1e-9 && dz > 0 ? d / sg.h : Math.max(d / sg.h, (Math.hypot(d, dz) - sg.base) / sg.h);
+        if (c < best) best = c;
+      }
+      return best;
+    };
+    let hit = -1;
+    // Phase-1 nodes are offset by M. Phase 1 falls back to a plain search when it finds no way on.
+    const M = layers.length * N;
+    for (const two of goal1 && wide ? [true, false] : [false]) {
+    const goal = two ? wide! : plain;
     wipe();
     const heap = new Heap();
+    const hOf = (id: number) => {
+      const ph = id >= M ? 1 : 0;
+      const at = cellOf(g, id % N);
+      return ph ? eps * Math.max(0, dist(at, next!) - goal1!.slack) : eps * Math.max(0, dist(at, wp) - goal.slack);
+    };
     for (const s of frontier) {
       if (gScore[s] === Infinity) touched.push(s);
       // A closure via farther than the best starts behind by its longer lead (as a stretch of
       // return about h from the trace): free starts let the search take a via 6 mm from the pin.
       gScore[s] = wi === 0 ? (startPen.get(s) ?? 0) : 0;
       parent[s] = -1;
-      heap.push(s, gScore[s] + eps * Math.max(0, dist(cellOf(g, s % N), wp) - goal.slack));
+      heap.push(s, gScore[s] + hOf(s));
     }
-    let hit = -1;
+    const relax = (from: number, to: number, ng: number) => {
+      if (ng < gScore[to]) {
+        if (gScore[to] === Infinity) touched.push(to);
+        gScore[to] = ng;
+        parent[to] = from;
+        heap.push(to, ng + hOf(to));
+      }
+    };
     for (let n = 0; heap.size; n++) {
       if (n % 4096 === 0) yield tick;
       const [id, f] = heap.pop();
-      if (f > gScore[id] + eps * Math.max(0, dist(cellOf(g, id % N), wp) - goal.slack) + 1e-9) continue;
-      if (goal.nodes.has(id)) {
+      if (f > gScore[id] + hOf(id) + 1e-9) continue;
+      const ph = id >= M ? 1 : 0;
+      const base = id - ph * M;
+      if (ph === 1 ? goal1!.nodes.has(base) : !two && goal.nodes.has(base)) {
         hit = id;
         break;
       }
-      const li = Math.floor(id / N);
-      const c = id % N;
+      // Reaching this vertex's goal switches to phase 1 at no cost.
+      if (two && ph === 0 && goal.nodes.has(base)) relax(id, base + M, gScore[id]);
+      const li = Math.floor(base / N);
+      const c = base % N;
       const x = c % g.nx;
       const y = Math.floor(c / g.nx);
       const copper = layers[li].copper;
+      const cost = ph ? costAt1 : costAt;
       for (const [dx, dy] of steps) {
         const qx = x + dx;
         const qy = y + dy;
@@ -1281,26 +1350,19 @@ export function* solveReturnCost(board: Board, signal: string, ref: Map<number, 
         if (!copper[nc]) continue;
         if (dx && dy && (!copper[y * g.nx + qx] || !copper[qy * g.nx + x])) continue;
         const step = Math.hypot(dx, dy) * cell;
-        const nid = node(li, nc);
-        const ng = gScore[id] + step * (eps + (costAt(li, cellCentre(g, x, y)) + costAt(li, cellCentre(g, qx, qy))) / 2);
-        if (ng < gScore[nid]) {
-          if (gScore[nid] === Infinity) touched.push(nid);
-          gScore[nid] = ng;
-          parent[nid] = id;
-          heap.push(nid, ng + eps * Math.max(0, dist(cellCentre(g, qx, qy), wp) - goal.slack));
-        }
+        relax(id, node(li, nc) + ph * M, gScore[id] + step * (eps + (cost(li, cellCentre(g, x, y)) + cost(li, cellCentre(g, qx, qy))) / 2));
       }
-      for (const e of viaAt.get(id) ?? []) {
-        const ng = gScore[id] + e.cost;
-        if (ng < gScore[e.to]) {
-          if (gScore[e.to] === Infinity) touched.push(e.to);
-          gScore[e.to] = ng;
-          parent[e.to] = id;
-          heap.push(e.to, ng + eps * Math.max(0, dist(cellOf(g, e.to % N), wp) - goal.slack));
-        }
-      }
+      for (const e of viaAt.get(base) ?? []) relax(id, e.to + ph * M, gScore[id] + e.cost);
+    }
+    if (hit >= 0) break;
     }
     if (hit < 0) continue;
+    // Keep only the leg to this vertex: back up to where the path switched to phase 1.
+    if (hit >= M) {
+      let id = hit;
+      while (id >= M && parent[id] >= M) id = parent[id];
+      hit = parent[id];
+    }
     reached = wi;
     const leg: Raw[] = [];
     for (let id = hit; id >= 0; id = parent[id]) {

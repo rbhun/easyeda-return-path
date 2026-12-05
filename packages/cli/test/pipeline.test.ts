@@ -105,8 +105,10 @@ test('demo board: the return path runs under the trace, around the slot, and hop
   const layers = [...new Set(rp.traces.map((t) => t.layer))];
   assert.ok(layers.includes(layer('Inner1')), `return layers ${layers}`);
   assert.ok(rp.length > 20, `return length ${rp.length}`);
-  const detour = rp.traces.find((t) => t.detour);
-  if (detour) assert.equal(detour.layer, layer('Inner1'));
+  // The detour round the slot is on Inner1. A walk of under a millimetre round a signal via's
+  // antipad is drawn as a detour too, on whichever plane the return passes the via in.
+  const len = (pts: { x: number; y: number }[]) => pts.reduce((s, p, i) => (i ? s + Math.hypot(p.x - pts[i - 1].x, p.y - pts[i - 1].y) : 0), 0);
+  for (const t of rp.traces.filter((x) => x.detour && len(x.pts) > 2)) assert.equal(t.layer, layer('Inner1'));
   // Layer changes are the solved vias, not a second line. A pin is a dot on the ground pad.
   assert.ok(rp.jumps.every((j) => j.kind === 'pin' || j.kind === 'supply'));
   for (const j of rp.jumps.filter((x) => x.kind === 'pin')) assert.ok(Math.abs(j.distance - 3.16) < 0.01);

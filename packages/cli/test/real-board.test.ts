@@ -83,12 +83,20 @@ test('real board: nets the solver once drew or scored wrongly', { skip }, () => 
     RAD_PCM_OUT: 30,
     RAD_PCM_IN: 85,
     RAD_TX: 95,
-    // Its Bottom trace crosses Inner2 cut by four other traces; at the RAD_PCM_OUT cut the return
-    // drops to the Bottom pour (4.3 mm² extra loop), hidden as part of R9's hop until 0.1.127.
-    INT: 55,
+    // Its Bottom trace crosses Inner2 cut by four other traces. Choosing each leg with the next in
+    // view, the return stays on Inner1 past R9's via to the GND via at R11 and runs coplanar from
+    // there, instead of dropping to the Bottom pour round the RAD_PCM_OUT cut (4.3 mm², score 59).
+    INT: 85,
+    // Bottom diagonals over Inner2 cut by other traces: with the next leg in view the return stays
+    // on Inner1 under the diagonal and drops to Inner2 through one via, instead of zig-zagging on
+    // Inner2 to the C90/R43 vias and back (they scored 8, 21 and 17).
+    RAD_IRQ: 22,
+    RAD_SDA: 33,
+    RAD_SCL: 30,
     // Inner2 under its Bottom stretch is cut by the RAD_PCM_OUT/RAD_SYNC traces: the return
-    // runs coplanar in the Bottom pour beside it.
-    TIMER: 35,
+    // runs coplanar in the Bottom pour beside it, round two vias (6.1 mm² near C76), and walks
+    // round R34's via on Inner2 to the GND via by C122 (5.8 mm²).
+    TIMER: 30,
   };
   for (const [net, min] of Object.entries(floor)) {
     if (!board.nets.includes(net)) continue;
@@ -127,8 +135,9 @@ test('real board: the fix a deduction names is worth what it says', { skip }, ()
   for (const [net, kind, min] of [
     // The GND via beside BOOT's signal via.
     ['SWO', 'via', 65],
-    // Inner2 under INT is cut by four traces; with them moved the plane is whole.
-    ['INT', 'copper', 85],
+    // Inner2 under MOD_GPIO is cut by +5VF and 3V3A; with them moved the plane is whole. (INT was
+    // the example until the return found the way past its cut and it no longer needs a fix.)
+    ['MOD_GPIO', 'copper', 90],
   ] as const) {
     const { drivers } = pickDrivers(board, net);
     const props = { drivers, edge: guessEdge(net), drive: guessDrive(board, net) };
