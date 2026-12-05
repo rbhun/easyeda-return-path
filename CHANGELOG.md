@@ -2,6 +2,12 @@
 
 Every change raises the patch number (`0.1.x`) and adds an entry here, newest first. The major and minor numbers change only when the owner declares a milestone; that entry's heading then ends with `- Milestone: <name>`. One version covers the whole repository: `packages/extension/extension.json` and every workspace `package.json` carry it, and the `.eext` file name includes it. `npm run check:version` checks this, and CI checks on pull requests that only the patch number went up (unless a milestone is declared).
 
+## [0.1.130] - 2026-12-05
+
+The EasyEDA extension marketplace refused the `.eext`: "Please describe update details in CHANGELOG.md".
+
+- **The `.eext` now carries `CHANGELOG.md`**, copied from the repository root at build time like `LICENSE` and `NOTICE`; packaging stops if it or `README.md` is missing.
+
 ## [0.1.129] - 2026-12-05
 
 The return to each corner of a trace was chosen for that stretch alone, so where the next stretch ran over another plane it reached the corner on the wrong one and zig-zagged to a via and back.

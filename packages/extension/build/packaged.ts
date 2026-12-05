@@ -23,6 +23,13 @@ function main() {
 	}
 
 	const rootDir = path.join(__dirname, '../');
+	// The extension marketplace refuses a package without CHANGELOG.md ("Please describe update details").
+	for (const f of ['README.md', 'CHANGELOG.md']) {
+		if (!fs.existsSync(path.join(rootDir, f))) {
+			console.error(`Packaging failed: ${f} is missing (run through \`npm run build\`, whose prebuild copies it).`);
+			process.exit(1);
+		}
+	}
 	const extensionName = extensionConfig.name ?? 'extension';
 	const extensionVersion = extensionConfig.version ?? '1.0.0';
 	const outputPath = path.join(__dirname, 'dist', `${extensionName}_v${extensionVersion}.eext`);

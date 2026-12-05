@@ -1050,7 +1050,7 @@ export function* solveReturnCost(board: Board, signal: string, ref: Map<number, 
   // Every layer whose nearest cell is about as close counts, so the search, which prices the
   // plane's distance from the signal, picks the layer. Taking only the overall nearest cell let a
   // tie go to the first layer (Top), and the return was forced up there.
-  const goalsFor = (pt: Pt, maxDist: number, prefer?: number, stay: number[] = [], ahead = false): { nodes: Set<number>; slack: number } | null => {
+  const goalsFor = (pt: Pt, maxDist: number, prefer?: number, stay: number[] = [], ahead = false, then?: number): { nodes: Set<number>; slack: number } | null => {
     const near: { li: number; c: number; d: number }[] = [];
     for (let li = 0; li < layers.length; li++) {
       let found = -1;
@@ -1102,6 +1102,15 @@ export function* solveReturnCost(board: Board, signal: string, ref: Map<number, 
         // The signal's own layer only where the coplanar return is about the nearest there is.
         const ok = layers[n.li].id === prefer ? cop <= sMin + tol : sep(n) <= cop + tol;
         if (ok) keep.push(n);
+      }
+      // The plane under the next stretch may end the leg too, wherever it is: a Bottom stretch that
+      // turns into a Top one has its only ground vias on either side of the signal via, and a goal
+      // without Inner1 kept the return on the Bottom pour under the Top stretch to the far via.
+      const tz = then === undefined ? undefined : board.stackup.copper.find((l) => l.id === then)?.z;
+      if (tz !== undefined) {
+        const under = near.filter((n) => layers[n.li].id !== then && Math.abs(layers[n.li].z - tz) <= 0.5);
+        const dzMin = Math.min(...under.map((n) => Math.abs(layers[n.li].z - tz)));
+        for (const n of under) if (!keep.includes(n) && Math.abs(layers[n.li].z - tz) <= dzMin + 1e-6) keep.push(n);
       }
     }
     const nodes = new Set<number>();
@@ -1274,16 +1283,20 @@ export function* solveReturnCost(board: Board, signal: string, ref: Map<number, 
     // chose its layer) nor at the last vertex.
     const next = wi > 0 && wi < waypoints.length - 1 ? waypoints[wi + 1] : undefined;
     const ahead = next !== undefined && goalLayer !== undefined;
+    const nextLayer = ahead && next ? project(lines, { x: (wp.x + next.x) / 2, y: (wp.y + next.y) / 2 })?.line.layer : undefined;
     const plain = goalsFor(wp, reach, wi === 0 ? undefined : goalLayer, onLayers);
-    const wide = ahead ? goalsFor(wp, reach, goalLayer, onLayers, true) : null;
+    const wide = ahead ? goalsFor(wp, reach, goalLayer, onLayers, true, nextLayer) : null;
     if (!plain) continue;
     let goal1: { nodes: Set<number>; slack: number } | null = null;
     let segs1: ReturnType<typeof stretch>[] = [];
     if (ahead && next) {
-      const nextLayer = project(lines, { x: (wp.x + next.x) / 2, y: (wp.y + next.y) / 2 })?.line.layer;
       const nVia = board.vias.find((v) => !!v.net && sameNet(v.net, signal) && dist(v.at, next) < cell);
       const nReach = wi + 1 === waypoints.length - 1 ? 4 : nVia ? Math.max(0.3, nVia.diameter / 2 + 0.6) : 0.3;
-      if (nextLayer !== undefined) goal1 = goalsFor(next, nReach, nextLayer, [], true);
+      // Phase 1 ends where the next leg, solved alone, would end: on the plane under the next
+      // stretch. Ending it on any plane hid the cost of a wrong plane past the next vertex: a
+      // return could stay on the Bottom pour under a Top stretch because the leg that paid for it
+      // was not yet in view.
+      if (nextLayer !== undefined) goal1 = goalsFor(next, nReach, nextLayer) ?? goalsFor(next, nReach, nextLayer, [], true);
       segs1 = [stretch(wp, next)];
     }
     const costAt1 = (li: number, p: Pt) => {
