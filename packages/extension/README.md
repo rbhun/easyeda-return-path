@@ -6,12 +6,21 @@ Every signal needs a way back to its source. At high frequency the return curren
 
 It works on the open PCB in EasyEDA Pro and never changes your design: everything it draws is a temporary overlay.
 
+## Features
+
+- **HF check** for signal nets: draws the return current path through the ground copper, scores the net out of 100, and lists what enlarges its loop (detours round cuts and gaps, layer changes far from a ground via, missing reference copper, no ground path at all, how the loop closes at each end).
+- **Try fixes**: for a net below Good, tries a ground via or a ground fill on a copy of the board and shows the score each fix would give.
+- **DC check** for power rails: voltage drop to each load, current paths, the choke, and tracks, pour necks and vias too narrow for their current (IPC-2221).
+- **Temporary overlay** on the board, coloured by layer, with each part shown or hidden from the panel. Your design is never changed.
+- **Board info**: remembers or imports (CSV) what each net is, its speed and driver, and each rail's loads.
+- **Commands for AI agents and other extensions** over EasyEDA's extension message bus.
+
 ## Requirements
 
 - EasyEDA Pro 4.1.93 or later (desktop client or browser).
 - A board with its pours filled. Rebuild the copper pours before a check, because unfilled pours are read as their outline.
 
-## Getting started
+## Usage
 
 1. Open a PCB and choose **Return Path → Open Panel...** in the top menu. The panel stays open beside the editor while you work.
 2. Select a track, via or pad of the net you want to check and press **Selected trace**. Or press **HF check** to pick nets from a list.

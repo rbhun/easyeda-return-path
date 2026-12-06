@@ -2,6 +2,14 @@
 
 Every change raises the patch number (`0.1.x`) and adds an entry here, newest first. The major and minor numbers change only when the owner declares a milestone; that entry's heading then ends with `- Milestone: <name>`. One version covers the whole repository: `packages/extension/extension.json` and every workspace `package.json` carry it, and the `.eext` file name includes it. `npm run check:version` checks this, and CI checks on pull requests that only the patch number went up (unless a milestone is declared).
 
+## [0.1.136] - 2026-12-06
+
+The extension marketplace refused the upload, listing its requirements: among them a `repository`, a valid category, and features and usage in README.md.
+
+- **`repository`** in `extension.json` was `extension-store` with an empty URL; it is now `github` with the repository's URL.
+- **`categories`** was `"Other"`; it is now `["PCB"]`.
+- **The user guide has a `Features` section** (a short list of what the extension does) and `Getting started` is now `Usage`, the headings the marketplace asks for.
+
 ## [0.1.135] - 2026-12-06
 
 The return search at each trace vertex now runs on through up to three more vertices before it keeps the leg to this one (one in 0.1.129). On PCB1 the one-leg look-ahead had cost SWCLK 16 points: its Bottom stretch ends at a signal via into a Top stretch, the only GND vias are on either side, and the return stayed on the Bottom pour under the Top stretch.
