@@ -2,6 +2,13 @@
 
 Every change raises the patch number (`0.1.x`) and adds an entry here, newest first. The major and minor numbers change only when the owner declares a milestone; that entry's heading then ends with `- Milestone: <name>`. One version covers the whole repository: `packages/extension/extension.json` and every workspace `package.json` carry it, and the `.eext` file name includes it. `npm run check:version` checks this, and CI checks on pull requests that only the patch number went up (unless a milestone is declared).
 
+## [0.1.137] - 2026-12-06
+
+Someone who found the extension in the marketplace and wanted to improve it had no invitation and no guide.
+
+- **`CONTRIBUTING.md`**: how to report a problem (version, net, saved log, the board), the package layout, building and testing (including the real-board tests that need `sample/PCB1.epro` or `RP_BOARD`), the offline CLI and audit, how to change the solver (general causes, a test first, report the scores that moved), the version and changelog rules, and pull requests.
+- **A Contributing section** in the user guide (pointing to the GitHub repository) and in the root README.
+
 ## [0.1.136] - 2026-12-06
 
 The extension marketplace refused the upload, listing its requirements: among them a `repository`, a valid category, and features and usage in README.md.

@@ -153,6 +153,10 @@ For example, a full HF check of one net:
 
 Request and reply fields, bridge setup and the build are in the developer guide: https://github.com/rbhun/easyeda-return-path/blob/main/packages/extension/DEVELOPER.md.
 
+## Contributing
+
+The source is on GitHub: https://github.com/rbhun/easyeda-return-path. Issues, boards where the result looks wrong, and pull requests are welcome. CONTRIBUTING.md in the repository explains how to build the extension, run the tests and the offline analysis, and send a change.
+
 ## License
 
 Apache-2.0. Third-party licenses are in `THIRD_PARTY_NOTICES.txt`.

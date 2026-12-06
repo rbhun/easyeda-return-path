@@ -85,6 +85,10 @@ re-tested in the app. See the extension README for reading its logs in the deskt
 Prior art: [kistitch](https://github.com/hatlabs/kistitch) (MIT, © 2025 Hat Labs Oy) informed the
 via-return thresholds; no code is copied.
 
+## Contributing
+
+Issues and pull requests are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) covers building, testing, changing the solver, and the version and changelog rules.
+
 ## License
 
 [Apache License 2.0](LICENSE), © 2026 Balazs Rozgonyi; see also [NOTICE](NOTICE).
