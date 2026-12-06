@@ -91,6 +91,9 @@ test('real board: nets the solver once drew or scored wrongly', { skip }, () => 
     // on Inner1 under the diagonal and drops to Inner2 through one via, instead of zig-zagging on
     // Inner2 to the C90/R43 vias and back (they scored 8, 21 and 17).
     RAD_IRQ: 22,
+    // Its Bottom stretch ends at a signal via into a Top stretch, with the only GND vias either
+    // side: one leg of look-ahead kept the return on the Bottom pour under the Top stretch (56).
+    SWCLK: 85,
     RAD_SDA: 33,
     RAD_SCL: 30,
     // Inner2 under its Bottom stretch is cut by the RAD_PCM_OUT/RAD_SYNC traces: the return

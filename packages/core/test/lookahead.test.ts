@@ -1,8 +1,7 @@
-// The one-leg look-ahead (0.1.129) at a signal via where a Bottom stretch turns into a Top one, with
-// the only ground vias on either side of it. In 0.1.129 the look-ahead's second leg could end on
-// any plane, so the cost of the wrong plane past the next vertex was not in view, and the corner's
-// goal did not offer Inner1 at all: the return stayed on the Bottom pour under the Top stretch
-// to the far ground via (SWCLK on the real board, 72 -> 56).
+// The look-ahead at a signal via where a Bottom stretch turns into a Top one, with the only ground
+// vias on either side of it. With one leg of look-ahead (0.1.129) the cost of the wrong plane past
+// the next vertex was out of view and the corner's goal did not offer Inner1: the return stayed
+// on the Bottom pour under the Top stretch to the far ground via (SWCLK on the real board, 72 -> 56).
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { difference, rect } from '../src/index.js';

@@ -88,12 +88,14 @@ test('fixed board: only the bridged split remains', () => {
   const b = boardFrom('fixed', 'object');
   const an = analyzeNet(b, 'CLK');
   assert.deepEqual(design(an), ['warn:split-crossing', 'ok:via-return', 'ok:via-return', 'ok:loop-closure', 'ok:loop-closure']);
-  // Inner1 under the Top runs, Inner2 under the Bottom run up to its split, then Inner1 again:
-  // the return uses both inner planes, changing only at ground vias.
+  // Inner1 under the Top runs. Under the Bottom run Inner2 is split partway: dropping to it means
+  // a hop at the via beside the first signal via and another at C3's via, 3.4 mm off the trace,
+  // about as much loop as staying on Inner1 (1 mm farther) the whole way. Looking three legs
+  // ahead the search sees both and stays on Inner1; changes of plane happen only at ground vias.
   assertReturnSound(b, an);
   const id = (n: string) => b.stackup.copper.find((l) => l.name === n)!.id;
   const used = new Set(an.returnPath.traces.map((t) => t.layer));
-  assert.ok(used.has(id('Inner1')) && used.has(id('Inner2')), `return layers ${[...used]}`);
+  assert.ok(used.has(id('Inner1')), `return layers ${[...used]}`);
 });
 
 test('demo board: the return path runs under the trace, around the slot, and hops off the plane', () => {

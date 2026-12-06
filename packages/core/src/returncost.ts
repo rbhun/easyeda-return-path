@@ -29,6 +29,10 @@ export const DEFAULT_HEIGHT_MM = 63 * MIL;
 export const DEFAULT_EPS = 0.02;
 /** How far from the driver pin a plane still counts as the reference under it. */
 const PLANE_REACH_MM = 4;
+/** Legs past a vertex the return search looks ahead through before it commits the leg to it. */
+const AHEAD = 3;
+/** Looking ahead, a vertex is passed on any layer with copper within this distance of it. */
+const AHEAD_REACH_MM = 0.6;
 
 export interface ReturnCostOptions {
   /** Raster pitch, mm. */
@@ -960,6 +964,37 @@ export function* solveReturnCost(board: Board, signal: string, ref: Map<number, 
 
 
   const node = (li: number, c: number) => li * N + c;
+  // Connected ground copper, across layers through the vias (diagonal steps need both orthogonal
+  // cells, so 4-connectivity is the same). A look-ahead goal on copper the search cannot reach made
+  // it settle the whole board, phase by phase, before giving up.
+  let compCache: Int32Array | null = null;
+  const comp = (): Int32Array => {
+    if (compCache) return compCache;
+    const par = new Int32Array(layers.length * N);
+    for (let i = 0; i < par.length; i++) par[i] = i;
+    const find = (a: number) => {
+      while (par[a] !== a) a = par[a] = par[par[a]];
+      return a;
+    };
+    const join = (a: number, b: number) => {
+      const ra = find(a);
+      const rb = find(b);
+      if (ra !== rb) par[ra] = rb;
+    };
+    for (let li = 0; li < layers.length; li++) {
+      const cu = layers[li].copper;
+      for (let y = 0; y < g.ny; y++)
+        for (let x = 0; x < g.nx; x++) {
+          const c = y * g.nx + x;
+          if (!cu[c]) continue;
+          if (x + 1 < g.nx && cu[c + 1]) join(li * N + c, li * N + c + 1);
+          if (y + 1 < g.ny && cu[c + g.nx]) join(li * N + c, li * N + c + g.nx);
+        }
+    }
+    for (const [from, list] of viaAt) for (const e of list) join(from, e.to);
+    for (let i = 0; i < par.length; i++) par[i] = find(i);
+    return (compCache = par);
+  };
   const sigZ = board.stackup.copper.find((l) => l.id === signalLayer)?.z ?? 0;
   const pinLayer = driverPad && driverPad.layer !== MULTI_LAYER ? driverPad.layer : signalLayer;
   const pinZ = board.stackup.copper.find((l) => l.id === pinLayer)?.z ?? sigZ;
@@ -1031,9 +1066,9 @@ export function* solveReturnCost(board: Board, signal: string, ref: Map<number, 
   const steps: [number, number][] = [
     [1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1],
   ];
-  const gScore = new Float64Array(2 * layers.length * N);
+  const gScore = new Float64Array((AHEAD + 1) * layers.length * N);
   gScore.fill(Infinity);
-  const parent = new Int32Array(2 * layers.length * N);
+  const parent = new Int32Array((AHEAD + 1) * layers.length * N);
   parent.fill(-1);
   const touched: number[] = [];
   const wipe = () => {
@@ -1050,14 +1085,19 @@ export function* solveReturnCost(board: Board, signal: string, ref: Map<number, 
   // Every layer whose nearest cell is about as close counts, so the search, which prices the
   // plane's distance from the signal, picks the layer. Taking only the overall nearest cell let a
   // tie go to the first layer (Top), and the return was forced up there.
-  const goalsFor = (pt: Pt, maxDist: number, prefer?: number, stay: number[] = [], ahead = false, then?: number): { nodes: Set<number>; slack: number } | null => {
+  const goalsFor = (pt: Pt, maxDist: number, prefer?: number, stay: number[] = [], ahead = false): { nodes: Set<number>; slack: number } | null => {
     const near: { li: number; c: number; d: number }[] = [];
+    // The look-ahead's wider reach only where a plane lies under the signal layer: on a 2-layer
+    // board the vertex keeps its own reach, so a coplanar return is not pulled off the trace.
+    const pz0 = prefer === undefined ? undefined : (board.stackup.copper.find((l) => l.id === prefer)?.z ?? sigZ);
+    const wide = ahead && pz0 !== undefined && layers.some((l) => l.id !== prefer && Math.abs(l.z - pz0) <= 0.5);
     for (let li = 0; li < layers.length; li++) {
+      const lim = wide ? Math.max(maxDist, AHEAD_REACH_MM) : maxDist;
       let found = -1;
-      for (let rad = cell; found < 0 && rad / 2 <= maxDist + 1e-9; rad *= 2) found = nearestCell(g, layers[li].copper, pt, rad);
+      for (let rad = cell; found < 0 && rad / 2 <= lim + 1e-9; rad *= 2) found = nearestCell(g, layers[li].copper, pt, rad);
       if (found < 0) continue;
       const d = dist(cellCentre(g, found % g.nx, Math.floor(found / g.nx)), pt);
-      if (d <= maxDist) near.push({ li, c: found, d });
+      if (d <= lim) near.push({ li, c: found, d });
     }
     if (!near.length) return null;
     // The return arrives on the plane nearest in z to the signal layer that has copper here: the
@@ -1086,31 +1126,28 @@ export function* solveReturnCost(board: Board, signal: string, ref: Map<number, 
     // when the nearer plane is worth it.
     const keep = pick.filter((n) => n.d <= bestD + Math.max(0.25, 2 * cell));
     for (const n of near) if (stay.includes(n.li) && layers[n.li].id !== prefer && !keep.includes(n) && n.d <= Math.max(0.3, bestD + 2 * cell)) keep.push(n);
-    // With a look-ahead (the search goes on to the next vertex before this leg is committed), every
-    // plane whose return here is no farther from the signal than a coplanar return beside it may
-    // end the leg: the next stretch decides which one. With coplanar copper at hand, a plane across
-    // the core (a 2-layer board's other side) is farther and stays out; with none, every plane
-    // counts and the cost, which charges a farther plane, picks.
+    // Looking ahead, the vertex is passed on any layer with copper near it and the cost of the legs
+    // picks the plane: a goal limited to the plane nearest in z here sent the return to a far via
+    // where that plane is cut further on. Only where a plane lies under the signal layer (within
+    // 0.5 mm in z): on a 2-layer board the plane across the core is not the ideal the stretch cost
+    // takes it for, and the pick above (by separation, coplanar first) stands.
     if (ahead && prefer !== undefined) {
       const pz = board.stackup.copper.find((l) => l.id === prefer)?.z ?? sigZ;
-      const sep = (n: { li: number; d: number }) => (layers[n.li].id === prefer ? n.d : Math.hypot(n.d, layers[n.li].z - pz));
-      const cop = Math.min(...near.filter((n) => layers[n.li].id === prefer).map(sep), Infinity);
-      const tol = Math.max(0.25, 2 * cell);
-      const sMin = Math.min(...near.map(sep));
-      for (const n of near) {
-        if (keep.includes(n)) continue;
-        // The signal's own layer only where the coplanar return is about the nearest there is.
-        const ok = layers[n.li].id === prefer ? cop <= sMin + tol : sep(n) <= cop + tol;
-        if (ok) keep.push(n);
-      }
-      // The plane under the next stretch may end the leg too, wherever it is: a Bottom stretch that
-      // turns into a Top one has its only ground vias on either side of the signal via, and a goal
-      // without Inner1 kept the return on the Bottom pour under the Top stretch to the far via.
-      const tz = then === undefined ? undefined : board.stackup.copper.find((l) => l.id === then)?.z;
-      if (tz !== undefined) {
-        const under = near.filter((n) => layers[n.li].id !== then && Math.abs(layers[n.li].z - tz) <= 0.5);
-        const dzMin = Math.min(...under.map((n) => Math.abs(layers[n.li].z - tz)));
-        for (const n of under) if (!keep.includes(n) && Math.abs(layers[n.li].z - tz) <= dzMin + 1e-6) keep.push(n);
+      if (near.some((n) => layers[n.li].id !== prefer && Math.abs(layers[n.li].z - pz) <= 0.5)) {
+        keep.length = 0;
+        keep.push(...near);
+      } else {
+        // Every plane whose return here is no farther from the signal than a coplanar return beside
+        // it may end the leg; the signal's own layer only where that coplanar return is about the
+        // nearest there is. A plane across the core stays out while coplanar copper is at hand.
+        const sep = (n: { li: number; d: number }) => (layers[n.li].id === prefer ? n.d : Math.hypot(n.d, layers[n.li].z - pz));
+        const cop = Math.min(...near.filter((n) => layers[n.li].id === prefer).map(sep), Infinity);
+        const tol = Math.max(0.25, 2 * cell);
+        const sMin = Math.min(...near.map(sep));
+        for (const n of near) {
+          if (keep.includes(n)) continue;
+          if (layers[n.li].id === prefer ? cop <= sMin + tol : sep(n) <= cop + tol) keep.push(n);
+        }
       }
     }
     const nodes = new Set<number>();
@@ -1274,34 +1311,55 @@ export function* solveReturnCost(board: Board, signal: string, ref: Map<number, 
     const goalZ = board.stackup.copper.find((l) => l.id === goalLayer)?.z ?? sigZ;
     const nearer = layers.map((l, li) => li).filter((li) => layers[li].id !== goalLayer && Math.abs(layers[li].z - goalZ) <= 0.5);
     const onLayers = wi > 0 && nearer.length && nearer.every(scrap) ? [...new Set(frontier.map((f) => Math.floor(f / N)))] : [];
-    // One-leg look-ahead: the search runs on past this vertex to the next one (phase 1, costed
-    // against the next stretch) and only the leg to this vertex is kept. Solved alone, a leg forced
-    // onto the plane nearest here dived to a far ground via where that plane is cut along the next
-    // stretch, though another plane carried the return on. The goal here is still chosen by
-    // separation (goalsFor with `ahead`): a coplanar pour beside the trace beats a plane across the
-    // core, so a 2-layer board keeps its coplanar return. Not at the driver pin (the closure pick
-    // chose its layer) nor at the last vertex.
-    const next = wi > 0 && wi < waypoints.length - 1 ? waypoints[wi + 1] : undefined;
-    const ahead = next !== undefined && goalLayer !== undefined;
-    const nextLayer = ahead && next ? project(lines, { x: (wp.x + next.x) / 2, y: (wp.y + next.y) / 2 })?.line.layer : undefined;
-    const plain = goalsFor(wp, reach, wi === 0 ? undefined : goalLayer, onLayers);
-    const wide = ahead ? goalsFor(wp, reach, goalLayer, onLayers, true, nextLayer) : null;
-    if (!plain) continue;
-    let goal1: { nodes: Set<number>; slack: number } | null = null;
-    let segs1: ReturnType<typeof stretch>[] = [];
-    if (ahead && next) {
-      const nVia = board.vias.find((v) => !!v.net && sameNet(v.net, signal) && dist(v.at, next) < cell);
-      const nReach = wi + 1 === waypoints.length - 1 ? 4 : nVia ? Math.max(0.3, nVia.diameter / 2 + 0.6) : 0.3;
-      // Phase 1 ends where the next leg, solved alone, would end: on the plane under the next
-      // stretch. Ending it on any plane hid the cost of a wrong plane past the next vertex: a
-      // return could stay on the Bottom pour under a Top stretch because the leg that paid for it
-      // was not yet in view.
-      if (nextLayer !== undefined) goal1 = goalsFor(next, nReach, nextLayer) ?? goalsFor(next, nReach, nextLayer, [], true);
-      segs1 = [stretch(wp, next)];
+    // Look-ahead: the search runs on past this vertex through up to AHEAD more (phase k, costed
+    // against the stretch to vertex wi + k) and only the leg to this vertex is kept. Solved alone,
+    // a leg forced onto the plane nearest here dived to a far ground via where that plane is cut
+    // further on, though another plane carried the return on. On a 2-layer board the goal is still
+    // chosen by separation (goalsFor with `ahead`): a coplanar pour beside the trace beats the plane
+    // across the core. Not at the driver pin (the closure pick chose its layer) nor at the last vertex.
+    // One leg was not enough (0.1.129): a wrong plane chosen here can cost most on the stretch after next,
+    // e.g. a Bottom stretch into a Top one whose only ground vias are either side of the signal
+    // via, where the return stayed on the Bottom pour under the Top stretch.
+    // Goal cells on copper joined to where this search starts; none, and there is no goal.
+    const starts = new Set(frontier.map((f) => comp()[f]));
+    const reachable = (gl: { nodes: Set<number>; slack: number } | null) => {
+      if (!gl) return null;
+      const nodes = new Set([...gl.nodes].filter((b) => starts.has(comp()[b])));
+      return nodes.size ? { nodes, slack: gl.slack } : null;
+    };
+    const legs: { goal: { nodes: Set<number>; slack: number }; at: Pt; segs: ReturnType<typeof stretch>[] }[] = [];
+    const layerOf = (a: Pt, b: Pt) => project(lines, { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 })?.line.layer;
+    const ahead = wi > 0 && wi < waypoints.length - 1 && goalLayer !== undefined;
+    if (ahead) {
+      for (let k = 1; k <= AHEAD && wi + k < waypoints.length; k++) {
+        const v = waypoints[wi + k];
+        const u = waypoints[wi + k - 1];
+        const lay = layerOf(u, v);
+        if (lay === undefined) break;
+        const nVia = board.vias.find((x) => !!x.net && sameNet(x.net, signal) && dist(x.at, v) < cell);
+        const nReach = wi + k === waypoints.length - 1 ? 4 : nVia ? Math.max(0.3, nVia.diameter / 2 + 0.6) : 0.3;
+        // The return may stay on the plane it arrives on where the nearer plane is a scrap along this
+        // stretch, as the vertex's own search allows; which plane that is is not known yet.
+        const lz = board.stackup.copper.find((l) => l.id === lay)?.z ?? sigZ;
+        const nearerK = layers.map((_, li) => li).filter((li) => layers[li].id !== lay && Math.abs(layers[li].z - lz) <= 0.5);
+        const scrapK = (li: number) => {
+          const n = Math.max(2, Math.ceil(dist(u, v) / cell));
+          let on = 0;
+          for (let j = 0; j <= n; j++) if (nearestCell(g, layers[li].copper, { x: u.x + ((v.x - u.x) * j) / n, y: u.y + ((v.y - u.y) * j) / n }, cell * 1.5) >= 0) on++;
+          return on / (n + 1) < 0.5;
+        };
+        const stayK = nearerK.length && nearerK.every(scrapK) ? layers.map((_, li) => li) : [];
+        const goal = reachable(goalsFor(v, nReach, lay, stayK, true));
+        if (!goal) break;
+        legs.push({ goal, at: v, segs: [stretch(u, v)] });
+      }
     }
-    const costAt1 = (li: number, p: Pt) => {
+    const plain = goalsFor(wp, reach, wi === 0 ? undefined : goalLayer, onLayers);
+    const wide = legs.length ? reachable(goalsFor(wp, reach, goalLayer, onLayers, true)) : null;
+    if (!plain) continue;
+    const costOn = (segs: ReturnType<typeof stretch>[]) => (li: number, p: Pt) => {
       let best = Infinity;
-      for (const sg of segs1) {
+      for (const sg of segs) {
         const d = distPointSeg(p, sg.sa, sg.sb);
         const dz = sg.dzl[li];
         const c = dz <= sg.base + 1e-9 && dz > 0 ? d / sg.h : Math.max(d / sg.h, (Math.hypot(d, dz) - sg.base) / sg.h);
@@ -1309,17 +1367,26 @@ export function* solveReturnCost(board: Board, signal: string, ref: Map<number, 
       }
       return best;
     };
+    const legCost = legs.map((l) => costOn(l.segs));
     let hit = -1;
-    // Phase-1 nodes are offset by M. Phase 1 falls back to a plain search when it finds no way on.
+    // Phase-k nodes are offset by k * M. With no way on through every leg, fewer are tried, down to
+    // a plain search.
     const M = layers.length * N;
-    for (const two of goal1 && wide ? [true, false] : [false]) {
-    const goal = two ? wide! : plain;
+    // A deep search that finds no way through every leg has still settled every phase it reached:
+    // the best arrival at the goal of the last phase it got past is the answer at that depth, so
+    // only a search that never left phase 0 is run again (as a plain search).
+    const depths = wide ? [legs.length, 0] : [0];
+    for (const deep of depths) {
+    let maxPh = 0;
+    const goal = deep ? wide! : plain;
+    const goalOf = (ph: number) => (ph ? legs[ph - 1].goal : goal);
+    const target = (ph: number) => (ph ? legs[ph - 1].at : wp);
     wipe();
     const heap = new Heap();
     const hOf = (id: number) => {
-      const ph = id >= M ? 1 : 0;
+      const ph = Math.floor(id / M);
       const at = cellOf(g, id % N);
-      return ph ? eps * Math.max(0, dist(at, next!) - goal1!.slack) : eps * Math.max(0, dist(at, wp) - goal.slack);
+      return eps * Math.max(0, dist(at, target(ph)) - goalOf(ph).slack);
     };
     for (const s of frontier) {
       if (gScore[s] === Infinity) touched.push(s);
@@ -1341,20 +1408,21 @@ export function* solveReturnCost(board: Board, signal: string, ref: Map<number, 
       if (n % 4096 === 0) yield tick;
       const [id, f] = heap.pop();
       if (f > gScore[id] + hOf(id) + 1e-9) continue;
-      const ph = id >= M ? 1 : 0;
+      const ph = Math.floor(id / M);
       const base = id - ph * M;
-      if (ph === 1 ? goal1!.nodes.has(base) : !two && goal.nodes.has(base)) {
+      if (ph > maxPh) maxPh = ph;
+      if (ph === deep && goalOf(ph).nodes.has(base)) {
         hit = id;
         break;
       }
-      // Reaching this vertex's goal switches to phase 1 at no cost.
-      if (two && ph === 0 && goal.nodes.has(base)) relax(id, base + M, gScore[id]);
+      // Reaching a vertex's goal switches to the next phase at no cost.
+      if (ph < deep && goalOf(ph).nodes.has(base)) relax(id, base + (ph + 1) * M, gScore[id]);
       const li = Math.floor(base / N);
       const c = base % N;
       const x = c % g.nx;
       const y = Math.floor(c / g.nx);
       const copper = layers[li].copper;
-      const cost = ph ? costAt1 : costAt;
+      const cost = ph ? legCost[ph - 1] : costAt;
       for (const [dx, dy] of steps) {
         const qx = x + dx;
         const qy = y + dy;
@@ -1367,15 +1435,16 @@ export function* solveReturnCost(board: Board, signal: string, ref: Map<number, 
       }
       for (const e of viaAt.get(base) ?? []) relax(id, e.to + ph * M, gScore[id] + e.cost);
     }
+    if (hit < 0 && deep && maxPh > 1) {
+      const ph = maxPh - 1;
+      let best = Infinity;
+      for (const b of goalOf(ph).nodes) if (gScore[b + ph * M] < best) { best = gScore[b + ph * M]; hit = b + ph * M; }
+    }
     if (hit >= 0) break;
     }
     if (hit < 0) continue;
-    // Keep only the leg to this vertex: back up to where the path switched to phase 1.
-    if (hit >= M) {
-      let id = hit;
-      while (id >= M && parent[id] >= M) id = parent[id];
-      hit = parent[id];
-    }
+    // Keep only the leg to this vertex: back up to where the path left phase 0.
+    while (hit >= M) hit = parent[hit];
     reached = wi;
     const leg: Raw[] = [];
     for (let id = hit; id >= 0; id = parent[id]) {

@@ -2,6 +2,16 @@
 
 Every change raises the patch number (`0.1.x`) and adds an entry here, newest first. The major and minor numbers change only when the owner declares a milestone; that entry's heading then ends with `- Milestone: <name>`. One version covers the whole repository: `packages/extension/extension.json` and every workspace `package.json` carry it, and the `.eext` file name includes it. `npm run check:version` checks this, and CI checks on pull requests that only the patch number went up (unless a milestone is declared).
 
+## [0.1.135] - 2026-12-06
+
+The return search at each trace vertex now runs on through up to three more vertices before it keeps the leg to this one (one in 0.1.129). On PCB1 the one-leg look-ahead had cost SWCLK 16 points: its Bottom stretch ends at a signal via into a Top stretch, the only GND vias are on either side, and the return stayed on the Bottom pour under the Top stretch.
+
+- **Three legs of look-ahead.** A wrong plane chosen at a vertex can cost most two stretches later. While looking ahead, a vertex is passed on any layer with copper within 0.6 mm where a plane lies under the signal layer. On a 2-layer board the pick stays by separation, so the coplanar return beside the trace is kept.
+- **Look-ahead goals follow the vertex's own rules.** The return may stay on the plane it arrives on where the nearer plane is a scrap along that stretch, the same rule the vertex's own search uses.
+- **No whole-board floods.** Goal cells on copper the search cannot reach (labelled once per grid, joined through the vias) are dropped. When no path gets through every leg, the answer at a shallower depth is read from the same search instead of running it again. RAD_IRQ dropped from 180 s to 8 s; the whole of PCB1 takes about 2.5 minutes.
+- PCB1: SWCLK 56 -> 91; mean 85.7 -> 87.1; "Needs work" 20 -> 18; spurs 108 -> 101; RAD_IRQ 27, RAD_SDA 39, RAD_SCL 35, INT 91 kept. BOOT 64 -> 63: its loop shrinks from 7.4 to 6.2 mm², and the GND via it now uses is 1.7 mm from the signal via (-6).
+- Tests: SWCLK floor 85 and a synthetic 4-layer look-ahead test. On the fixed demo board the CLK return stays on Inner1 under the Bottom run: dropping to the split Inner2 needs two hops, one 3.4 mm off the trace, for about the same loop. The test now requires only Inner1. The extension's demo CLK has 11 findings, with one antipad walk instead of two.
+
 ## [0.1.134] - 2026-12-05
 
 - **The user guide describes the DC check in full:** the voltage drop to each load (supply and ground side, reported, not judged), the choke (densest current away from pads and vias, with the neck width and its current in a pour), and the current-against-width check (IPC-2221 at a 10 °C rise for tracks, pour necks and vias over 20 mA; a track or neck under about 85% of the width it needs, or a via over 1.25 times its barrel's current). "How the solver works" now explains the resistor network (sheet conductance from the stackup, via barrels, sources at 0 V, conjugate gradients), how drop, choke and streamlines come from it, and the IPC-2221 formula with its constants and the 25 µm plating assumed for vias.
