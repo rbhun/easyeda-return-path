@@ -4,7 +4,7 @@
 // both layers. The line is the raster path, drawn straight, with no spline.
 import type { ChainResult, Finding, ReturnRoute, Severity, ViaResult } from './analyze.js';
 import { isGroundNet, returnPads } from './dc/rails.js';
-import { driverLoop, isPassive, type DriverLoop } from './driver.js';
+import { driverLoop, isPassive, type DriverLoop, type LoopHints } from './driver.js';
 import { add, dist, distToPaths, len, mul, Polyline, sub } from './geom.js';
 import type { Steps } from './budget.js';
 import { solveReturnCost } from './returncost.js';
@@ -63,13 +63,15 @@ export interface ReturnPath {
   length: number;
   /** Ground via the solved return leaves the reference through. */
   closureAt?: Pt;
+  /** Stretches of the trace with no return on the ground copper (it does not join them to the driver end). */
+  unreached?: { pts: Path; lengthMm: number }[];
 }
 
 export interface DriverOptions {
   /** Designators of the parts that drive the net; none means only the per-end pins are drawn. */
   drivers?: string[];
-  /** Driver designator → its supply pin (`U13.4`, `VDD`): overrides the guessed supply pin. */
-  supplyPins?: Record<string, string>;
+  /** Driver pin, supply pin and decap named in the board info. */
+  loop?: LoopHints;
   /** Driver pin → decap → driver pin path length, mm. */
   driverDecap: { good: number; warn: number };
   /** Widest trace-edge-to-pour gap a coplanar return is drawn across, mm. */
@@ -230,7 +232,7 @@ export function* buildReturnPath(board: Board, net: string, chains: ChainResult[
       findings.push({ severity: 'ok', kind: 'driver-loop', message: `${d} (driver): supply loop unknown`, at: chains[0]?.chain.pts[0] ?? { x: 0, y: 0 } });
       continue;
     }
-    const loop = driverLoop(board, d, net, refNet, opts.supplyPins?.[d]);
+    const loop = driverLoop(board, d, net, refNet, opts.loop);
     if (!loop?.refPin) continue;
     drivers.push(loop);
     const toGround = isGroundNet(refNet);
@@ -255,5 +257,9 @@ export function* buildReturnPath(board: Board, net: string, chains: ChainResult[
     jumps.push({ kind: 'supply', from: supplyPad.at, to: loop.supplyPin.at, label: component.designator, distance: supplyMm, severity });
     findings.push({ severity, kind: 'driver-loop', message: `${first}; the ${other} edge through decap ${component.designator} into ${d} pad ${loop.supplyPin.number} (${supplyNet}), ${supplyMm.toFixed(2)} mm from the supply pin`, at });
   }
-  return { traces, jumps, drivers, marks, transitions, length: solved?.length ?? 0, ...(solved?.closureAt ? { closureAt: solved.closureAt } : {}) };
+  return {
+    traces, jumps, drivers, marks, transitions, length: solved?.length ?? 0,
+    ...(solved?.closureAt ? { closureAt: solved.closureAt } : {}),
+    ...(solved?.unreached.length ? { unreached: solved.unreached } : {}),
+  };
 }

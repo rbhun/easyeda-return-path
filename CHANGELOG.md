@@ -2,20 +2,144 @@
 
 Every change raises the patch number (`0.1.x`) and adds an entry here, newest first. The major and minor numbers change only when the owner declares a milestone; that entry's heading then ends with `- Milestone: <name>`. One version covers the whole repository: `packages/extension/extension.json` and every workspace `package.json` carry it, and the `.eext` file name includes it. `npm run check:version` checks this, and CI checks on pull requests that only the patch number went up (unless a milestone is declared).
 
-## [0.1.124] - 2026-12-04
+## [0.1.139] - 2026-12-18
 
-Scores a review can decide on: every finding moves the score, results are per run, DC rails are scored, and roles and speeds passed in are used and reported as input.
+From an automated review run of 0.1.122 over the bridge: a net scored 100 with two `Detour over 9h²` errors, another's error cost nothing, a net no longer on the board stayed in the board score, DC rails had no score, and roles and speeds passed in were reported as guesses (or not used).
 
-- **Every finding is scored.** One grader maps each solver finding onto the score term on the same copper (loop → excursion, via → hop, driver → closure) and takes its severity; a finding with no term gets its own (error 0.5, warning 0.1, info 0, times the edge weight). Findings report `severity` (`error | warning | info`), `solverSeverity`, `term`, `points` and `why` when they cost nothing. A finding on the same copper as an earlier one says so instead of appearing free.
-- **Via leads:** a via whose walk to the nearest return via encloses 9h² or more is at least a warning, so the solver's `Detour over 9h²` errors at such vias now deduct points (they scored 100 before). Two vias that both qualify can now score the same, where the farther one used to score lower.
-- **Breakdown:** `hf.scoring.breakdown` lists start (100), edge, drive, weight, penalty, every deduction with its points and findings, what is not scored and why, and the score; `hf.scoring.speedHz` / `speedSource` state the speed used. A solver error the scorer cannot place is listed as not scored.
-- **Documented:** the formula, coefficients, edge weights and the Good (≥ 90) / Fair (≥ 70) / Needs work cut-offs are in the README under *Scores* and in `mcp.rcp.info` as `scoring`.
-- **No stale results:** each result has `run = { at, design }`, `design` being the board fingerprint (net, track, via, pad and pour counts and a hash). Stored checks from another design, or of nets no longer on the board, are dropped; a batch's `boardScore` covers only that run's nets.
-- **DC rail score:** `dc.railScore` with a breakdown. Per load, IR drop against its tolerance (`tolerances` in the request, or the new `tolerance` column of BoardInfo load rows: `5%`, `0.05`, `150mV`): up to half is ok, up to all a warning, beyond an error; no tolerance or no currents is unknown. Unconnected loads are errors, each IPC-2221 neck a warning.
-- **Roles:** `hf.roles` gives `driver`, `receivers`, `drive`, `edge`, `supplyPin` and `speedHz`, each with `source: "input" | "guessed"`; the score uses them. They can be passed per call or per net, or in BoardInfo (new `supply_pin` column). Better guesses: a driver behind a series R, FB or L (U13 through R44); a supply pin through a ferrite to the rail; a digital supply pin before an analog one (VDD before VDDA); SPI, UART, I²S and clock nets, and pins named SDO/MISO/MOSI/SCK/TXD, stay push-pull even with a pull-up.
+- **Every finding is scored.** Each solver finding is graded onto the score term on the same copper (a loop on its excursion, a via on the hop of its signal via, a driver finding on its closure) and takes that term's grade; a finding with no such term gets its own (error 0.5, warning 0.1, info 0, before the edge weight). Findings report `severity` (`error | warning | info`), `solverSeverity`, `term`, `points`, and `why` when they cost nothing; one counted with an earlier finding on the same copper says so and keeps its own severity when lower. A solver error the scorer cannot place is listed as not scored.
+- **Via leads:** a layer change whose walk to the ground via encloses 9h² or more is at least a warning, so the solver's `Detour over 9h²` there now costs points (it scored 100 before). Two signal vias sharing one ground via are two hop terms, each keyed by its signal via.
+- **Breakdown:** `hf.scoring.breakdown` lists start (100), edge, drive, weight, penalty, every deduction with its points and findings, what is not scored and why, and the score; `hf.scoring.speedHz` / `speedSource` state the speed used.
+- **Documented:** the formula, coefficients, edge weights and Good (≥ 90) / Fair (≥ 70) / Needs work cut-offs are in `mcp.rcp.info` as `scoring`, in the developer guide (*Scores*, *Roles*) and, briefly, in the user guide.
+- **No stale results:** each HF and DC result has `run = { at, design }`, `design` being the board fingerprint (net, track, via, pad and pour counts and a hash). Stored checks from another design, or of nets no longer on the board, are dropped; a batch's `boardScore` covers only that run's nets.
+- **DC rail score:** `dc.railScore`, beside the return score of 0.1.126. Per load, the supply plus ground drop against its tolerance (`tolerances` in the request, or the new `tolerance` column of board-info load rows: `5%`, `0.05`, `150mV`): up to half is ok, up to all a warning, beyond an error; no tolerance or no currents is unknown and costs nothing. Unconnected loads are errors; each track, neck or via over its IPC-2221 current a warning.
+- **Roles:** `hf.roles` gives `driver`, `receivers`, `drive`, `edge`, `supplyPin` and `speedHz`, each with `source: "input" | "guessed"`; the score uses them. They can be passed per call or per net (`driver`, `receivers`, `supplyPin`, `edge`, `drive`), and a supply pin passed in wins over the board info's. A supply pin can be `U13.4`, `U13:VDD`, a pin number or a pin name. Guesses: a driver behind a series R, FB or L (U13 through R44), also accepted when named; a supply pin through a ferrite to the rail; a digital supply pin before an analog one (VDD before VDDA); SPI, UART, I²S and clock nets, and pins named SDO/MISO/MOSI/SCK/TXD, push-pull even with a pull-up.
 - **Batch per-net objects:** `mcp.rcp.startAnalysis` `nets` takes `{ net, speedHz, driver, receivers, supplyPin, edge, drive }` entries.
 - **Speed input:** a speed passed in reports `speedSource: "input"` (also in `mcp.rcp.checkNet`, which now takes `speed` / `speedHz`); guessed speeds stay `assumed`.
-- Tests: `packages/core/test/scoring.test.ts`, `roles.test.ts`, `railscore.test.ts`, and `packages/extension/test/review-run.test.ts` (roles and speed echoed as input, every error and warning deducting, a renamed net dropped from stored results and the board score, a rail score with a breakdown, `mcp.rcp.info` scoring).
+- **Scores:** the demo board's CLK is unchanged (8 fast, 22 normal); its findings now each carry points. On the current solver the synthetic CS case (ground via 2 mm off each axis) already scores 91, through the hop the solver warns about; the lead rule adds a deduction only where the hop distance alone grades ok but the walk to the ground via is 9h² or more, such as the nearer ground via of the fork test. The real board was not available in this session, so PCB1's scores were not re-run.
+- Tests: `packages/core/test/scoring.test.ts`, `roles.test.ts`, `railscore.test.ts`, and `packages/extension/test/review-run.test.ts` (roles and speed echoed as input, every error and warning deducting, a renamed net dropped from stored results and the board score, a rail score with a breakdown, `mcp.rcp.info` scoring). In `regressions-planes.test.ts` the farther of two forked ground vias may now score the same as the nearer one, since both hops are warnings.
+
+## [0.1.138] - 2026-12-18
+
+A Claude Code session started in the cloud, to take jobs while the owner's computer is off, had none of the project's working rules.
+
+- **`CLAUDE.md`** at the root, read by every Claude Code session: fix general causes and never tune a named net; extension and CLI agree through the core; a test with every solver change; the version and changelog rule; never change the uuid; typecheck and the full tests before a push, and ask before pushing to main; commit only the job's files; nothing private in the package. It also says what the repository lacks (the real board, so the real-board tests skip; EasyEDA itself), where builds are published, and the open spur-cost issue.
+
+## [0.1.137] - 2026-12-06
+
+Someone who found the extension in the marketplace and wanted to improve it had no invitation and no guide.
+
+- **`CONTRIBUTING.md`**: how to report a problem (version, net, saved log, the board), the package layout, building and testing (including the real-board tests that need `sample/PCB1.epro` or `RP_BOARD`), the offline CLI and audit, how to change the solver (general causes, a test first, report the scores that moved), the version and changelog rules, and pull requests.
+- **A Contributing section** in the user guide (pointing to the GitHub repository) and in the root README.
+
+## [0.1.136] - 2026-12-06
+
+The extension marketplace refused the upload, listing its requirements: among them a `repository`, a valid category, and features and usage in README.md.
+
+- **`repository`** in `extension.json` was `extension-store` with an empty URL; it is now `github` with the repository's URL.
+- **`categories`** was `"Other"`; it is now `["PCB"]`.
+- **The user guide has a `Features` section** (a short list of what the extension does) and `Getting started` is now `Usage`, the headings the marketplace asks for.
+
+## [0.1.135] - 2026-12-06
+
+The return search at each trace vertex now runs on through up to three more vertices before it keeps the leg to this one (one in 0.1.129). On PCB1 the one-leg look-ahead had cost SWCLK 16 points: its Bottom stretch ends at a signal via into a Top stretch, the only GND vias are on either side, and the return stayed on the Bottom pour under the Top stretch.
+
+- **Three legs of look-ahead.** A wrong plane chosen at a vertex can cost most two stretches later. While looking ahead, a vertex is passed on any layer with copper within 0.6 mm where a plane lies under the signal layer. On a 2-layer board the pick stays by separation, so the coplanar return beside the trace is kept.
+- **Look-ahead goals follow the vertex's own rules.** The return may stay on the plane it arrives on where the nearer plane is a scrap along that stretch, the same rule the vertex's own search uses.
+- **No whole-board floods.** Goal cells on copper the search cannot reach (labelled once per grid, joined through the vias) are dropped. When no path gets through every leg, the answer at a shallower depth is read from the same search instead of running it again. RAD_IRQ dropped from 180 s to 8 s; the whole of PCB1 takes about 2.5 minutes.
+- PCB1: SWCLK 56 -> 91; mean 85.7 -> 87.1; "Needs work" 20 -> 18; spurs 108 -> 101; RAD_IRQ 27, RAD_SDA 39, RAD_SCL 35, INT 91 kept. BOOT 64 -> 63: its loop shrinks from 7.4 to 6.2 mm², and the GND via it now uses is 1.7 mm from the signal via (-6).
+- Tests: SWCLK floor 85 and a synthetic 4-layer look-ahead test. On the fixed demo board the CLK return stays on Inner1 under the Bottom run: dropping to the split Inner2 needs two hops, one 3.4 mm off the trace, for about the same loop. The test now requires only Inner1. The extension's demo CLK has 11 findings, with one antipad walk instead of two.
+
+## [0.1.134] - 2026-12-05
+
+- **The user guide describes the DC check in full:** the voltage drop to each load (supply and ground side, reported, not judged), the choke (densest current away from pads and vias, with the neck width and its current in a pour), and the current-against-width check (IPC-2221 at a 10 °C rise for tracks, pour necks and vias over 20 mA; a track or neck under about 85% of the width it needs, or a via over 1.25 times its barrel's current). "How the solver works" now explains the resistor network (sheet conductance from the stackup, via barrels, sources at 0 V, conjugate gradients), how drop, choke and streamlines come from it, and the IPC-2221 formula with its constants and the 25 µm plating assumed for vias.
+
+## [0.1.133] - 2026-12-05
+
+- **The user guide (the extension's README.md) explains how the solver works:** the 3 mil ground-copper grid, the least-loop-area search and its d/h step cost, layer changes only at ground vias, the h² and 9h² detour limits, the ±h and ±3h bands, the five graded terms and the 100 / (1 + P) score, and the DC resistor-network solve.
+- **It lists the 11 `mcp.rcp.*` bridge commands** with what each does, the JSON reply envelope, an example call, and a link to the developer guide for the request and reply fields.
+
+## [0.1.132] - 2026-12-05
+
+The README in the `.eext`, the one the marketplace shows and reviews, was the developer guide: it began with an npm build and was two thirds agent-bridge reference.
+
+- **A user guide is now the extension's README.md:** what the extension shows and why it matters, requirements, getting started, the HF and DC checks, how to read the score, findings and drawing, the panel buttons, board info, limits, and where to report problems. It points to GitHub for the agent bridge and the build.
+- **The developer guide moved to `packages/extension/DEVELOPER.md`**, unchanged apart from its title, and is left out of the `.eext`. The root README links both.
+
+## [0.1.131] - 2026-12-05
+
+The marketplace upload warned about private email information in the extension files. There was no address in the package, but its CHANGELOG.md was this whole file: names of the people who reported a problem and their home folders, and npm scopes like `@returnpath/core`, which an address check can mistake for one.
+
+- **The `.eext` gets a short CHANGELOG.md** (`build/changelog.ts`, run by the prebuild): the newest 10 versions with a link to the full history, home folders shown as `~`, reporters' names taken out, and npm scopes written without the `@`. This file is unchanged.
+- **The extension README** no longer names npm scopes.
+
+## [0.1.130] - 2026-12-05
+
+The EasyEDA extension marketplace refused the `.eext`: "Please describe update details in CHANGELOG.md".
+
+- **The `.eext` now carries `CHANGELOG.md`**, copied from the repository root at build time like `LICENSE` and `NOTICE`; packaging stops if it or `README.md` is missing.
+
+## [0.1.129] - 2026-12-05
+
+The return to each corner of a trace was chosen for that stretch alone, so where the next stretch ran over another plane it reached the corner on the wrong one and zig-zagged to a via and back.
+
+- **One-leg look-ahead in the solver.** At each middle corner the search plans the leg to the corner and the leg after it together, the second costed against the next stretch, and keeps only the first; if no second leg is found the plain search runs. The corner's goal is chosen by separation: every plane no farther from the trace than a coplanar return beside it counts, and the trace's own layer only where that coplanar return is about the nearest, so on 2-layer boards the coplanar return is kept. Signal vias stay hard stops. On PCB1: INT 59 → 91, RAD_IRQ 8 → 27, RAD_SDA 21 → 39, RAD_SCL 17 → 35, SWO 35 → 46; spurs 122 → 108, mean 85.1 → 85.7. SWCLK 72 → 56: at the JTAG end the return now drops to the Bottom pour about 1.5 mm before the signal via, under a Top stretch.
+- **Tests:** real-board floors for INT (85, was 55), RAD_IRQ, RAD_SDA and RAD_SCL; TIMER's floor 35 → 30 (coplanar round two vias near C76 and a walk round R34's via on Inner2); the copper-fix example is MOD_GPIO, since INT no longer needs a fix; the demo board's CLK has two 0.24 mm² walks round signal-via antipads (12 findings), which the slot-detour check ignores.
+
+## [0.1.128] - 2026-12-04
+
+Trying fixes made every HF check of a net below Good two to five times slower.
+
+- **"Try fixes (slower)" box in the panel**, under the Analyse buttons, off by default and kept with the extension's settings. Ticked, an HF check tries the fixes as in 0.1.127 and lists them with their scores; unticked, it scores the net only. Over the bridge, `fixes: true` or `false` on an HF request overrides the box (anything else is rejected), and `hf.fixes` is empty when fixes were not tried. The CLI audit still tries them unless given `--no-fixes`.
+- **Tests:** the bridge test checks fixes are off by default, tried with `fixes: true`, tried with the box ticked unless the request says `fixes: false`, and off again when it is unticked; and that the panel page has the box, sends it and shows the saved state. A bad `fixes` value is rejected.
+
+## [0.1.127] - 2026-12-04
+
+A return that could not reach the far end cost nothing, and a lower score did not say what would raise it.
+
+- **No return is now a deduction.** Where the ground copper under the trace does not join the driver's end (separate islands, or ground that stops short), the solver skipped the stretch it could not reach and the score lost nothing: two islands scored 67, like a solid plane, while the same islands joined by a narrow bridge scored 6. The stretch is now recorded (`unreached` on the return path and the check, a `no return` finding, an error note) and costs points in proportion to its share of the trace (2 islands: 5). When the part at either end has no ground pin (a connector), the loop closes off the board: the stretch is reported as unknown and costs nothing.
+- **Fixes with their worth.** For a net below Good, each of its three largest deductions gets a fix tried on a copy of the board, and the net is solved and scored again (core `fixGains`; the extension's HF run, `hf.fixes` over the bridge, and the CLI audit, `--no-fixes` to skip). The report then lists, for example, `Fix: add a GND via at (12.1, -38.4), 1.4 mm from the signal via at (12.1, -39.8) → 70/100 (+35)`, and the score with all of them. Two kinds of fix:
+  - a ground via beside a signal via whose return walks to a far one, placed clear of every other net's tracks, vias and pads and in ground copper on at least two layers;
+  - the ground copper under (or beside) the trace closed where the return detours round a cut, naming the tracks on that layer to move (four at most; more is a re-route, not a fix).
+  The fix is made in the ground net whose copper is there, not the first ground-like net on the layer (a 48V_PGND pour beside GND).
+- **Detours next to a via hop were excused.** The walk from a signal via to its ground via is free for its first few millimetres (the hop is graded on its own), but a detour that only shared the hop's stretch of return went free with it however far away it was: a 7.5 mm² detour round SWO 9 mm from BOOT's hop, and a drop to the Bottom pour at a cut in INT's plane. Past the hop's reach every extra loop is now charged, not only a run under the trace.
+- **Solver fixes:**
+  - A track whose end lands part-way along another, or misses the other's end by 20–130 µm, was not joined to it, so that branch of the trace was left out of the return solve. Tracks are now split where another track's end lands on them (on the same layer).
+  - Two pours of one ground net that overlapped left a hole where they overlapped: the solver filled the pours' stored fills together even-odd. They are merged first.
+- **On the 4-layer board:** SWO 70 → 35 (a 22 mm² detour round a 3V3 cut at BOOT's via; a GND via beside it takes it to 70), INT 91 → 59 (Inner2 under it is cut by four traces; moved, 91), BOOT 56 → 63, NRST 91 → 95, SDA 72 → 63, SCL 76 → 70, RAD_CTS 47 → 41, RAD_SPARE 38 → 33, RAD_SYNC 39 → 37. LNK_P2 has an unreached stretch to D5, unknown because its driver XLR1 has no ground pin, and stays 100. The real-board floors for SWO and INT are lowered to what the copper gives, with the reason.
+- **Tests:** new `unreached.test.ts` (islands, ground short of the far end, a groundless connector at either end, a branch over a separate island) and `fixgain.test.ts` (overlapping pours of one net, the island fix and its score, no fixes for a Good net, a ground via placed clear of other copper on a 4-layer board), and a real-board test that SWO's via fix and INT's copper fix are worth what they say. The unreached, T-junction and overlap fixes were each checked to fail with the fix undone.
+
+## [0.1.126] - 2026-12-04
+
+The DC check is scored on the return, not on the drop: this is a return-path tool, and the drop is a pass/fail against the rail's tolerance.
+
+- **DC return score** (`dc.returnScore` over the bridge, a `Return score` line in the report, `returnScore` in the CLI's DC report), 100 / (1 + P) as for HF, from three terms:
+  - **Ground offset:** the voltage between the ground pins of two parts that exchange a signal, directly or through a two-pad series part. Read from the solved ground field at each part's ground pads; the worst pair over half the budget (10 mV) costs points. Pairs whose signals all have an HF return are graded along that return instead, so a signal is not counted twice.
+  - **Supply loop:** the HF return solver run on the rail's routed tracks from the source, keeping its deviation and via-hop terms at the slow-edge weight. The DC field cannot show this: at DC the return spreads across the plane by resistance, so a slot under the route barely changes it (tried first, and dropped). On a test board the HF solve gives r 0 over a solid plane, 2.8 across a slot, and 35 with ground only along the far edge.
+  - **Shared return:** the voltage the rail's ground current drops along the drawn return of each net checked for HF (common-impedance coupling), peak to peak, against the same budget and weighted by the net's edge class. A return across the current's equipotentials picks up next to nothing.
+  - With no load current nothing is listed for offsets or shared drops. A focus run is not scored.
+- **Copper too narrow for its current as structured results** (`dc.narrow`, `narrow` in the CLI report): net, supply or return, track/neck/via, place, layer, width, current, the width or current IPC-2221 allows, and how far over, worst first. The warning texts are unchanged.
+- **On the 4-layer board** (per amp, 1 A split between the loads): 3V3 scores 67, from ten rail via hops 1.5 to 9 mm from a ground via (each costs as on a signal, so a rail with many branches adds up; to be calibrated). +5VF scores 87: its route leaves the plane near C44 (8 mm² extra loop) with a ground via 10.5 mm away. The largest ground offset between parts sharing signals is 2.2 mV (JTAG to U12 on 3V3).
+- **Tests:** new `packages/core/test/dc-return.test.ts` (signal pairs through series parts, the offset growing with a narrow ground and with the current, the supply loop over a solid plane, a slot and a far strip, a pour rail not assessed, the shared drop along and across the ground current, no load current, the score adding up, structured narrow copper), and the DC bridge test checks `returnScore` and `narrow`. The offset and loop tests were checked to fail with their measurement disabled.
+
+## [0.1.125] - 2026-12-04
+
+From an automated review run over the bridge: you could not name the receiver pins, or the supply pin and decap that close a push-pull driver's loop.
+
+- **Supply pin and decap from the board info.** New per-net fields `supply_pin` and `decap` (CSV columns; `supplyPin`/`supplyPins` and `decap`/`decaps` over `mcp.rcp.setConfig`). A supply pin is `part.pin`, or the pin number alone when the net has one driver. When set, the push-pull edge is graded through them instead of the supply pin nearest the signal pin and the shortest pin → cap → pin path. A value that does not fit the driver (another part's pin, a part not across the driver's supply and ground) is ignored and reported, and the copper picks. Over the bridge, `null` or `[]` clears a saved value.
+- **`hf.scoring.loop`** says which supply pin (`U1.3`) and decap were graded, whether each was `given` by the board info or `picked` from the copper, and any `rejected` board-info values, so a review can confirm or override the pick.
+- **Receivers are used.** They were stored and shown, but never read. A named receiver is now never picked as the driver, and naming them settles a bus (I2C, SWDIO) whose pin names cannot. They take `part` or `part.pin`; `hf.scoring.receivers` lists each with whether that part and pin is on the net.
+- **The driver pin is used.** `driver_pin` was saved, also by the driver dialog, but the first pad of the part on the net was graded. With several pins on the net, the named one is now the driver pin.
+- **Tests:** `driver.test.ts` (pin references, receivers in the pick, the driver pin), `returncheck.test.ts` (each override, its report, a rejected value, and a far named decap scoring lower), `boardinfo.test.ts` (the CSV columns round-trip) and `bus.test.ts` (set, graded, reported and cleared over the bridge). The grading and receiver tests were checked to fail with the hints ignored.
+
+## [0.1.124] - 2026-12-04
+
+Live and offline results now agree on the same board, and the extension has its own icon.
+
+- **One scoring pipeline.** The extension, the CLI audit and the tests pick drivers and score nets through the same core code (`pickDrivers`, `scoreNet`). When the pin names don't settle the driver, every side now scores the same fallback: not a named receiver, then the part with the most pads, then by designator. Before, the extension scored no driver and the CLI took whichever candidate the file listed first (RAD_SYNC had driver "" live and U12 offline). The driver dialog suggests the same part.
+- **Pin names from `.epro` projects.** The CLI read pin names only from `.epro2` files, so on an older `.epro` every pad was unnamed and no driver guess was confident. It now follows each device to its symbol and reads the pin `NAME`/`NUMBER` there (305 of 728 pads on the 4-layer board). Offline driver guesses now match the extension's.
+- **Choke points shown apart.** A live result's `hf.scoring` adds `chokePoints`, `chokeDeductions` and `scoreWithoutChokes`. A choke point ("Shares a narrow spot with …") depends on which other nets were checked before, so `scoreWithoutChokes` is the score of the net's own copper, as a single offline run gives it. `audit.ts --all` applies choke points across the nets it checks (`--no-chokes` turns this off) and prints both scores.
+- **Extension icon.** The SDK's default logo is replaced with an original one (the EasyEDA marketplace requires a custom icon).
+- **Tests:** `packages/core/test/driver.test.ts`, `packages/cli/test/epro-pins.test.ts` and `packages/extension/test/parity.test.ts` (the live and offline scores and deductions match for the same board and driver).
 
 ## [0.1.123] - 2026-11-30
 

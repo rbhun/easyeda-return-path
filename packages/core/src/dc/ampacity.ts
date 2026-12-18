@@ -108,38 +108,37 @@ function ringArea(drill: number, platingMm: number): number {
   return Math.PI * (r * r - ri * ri);
 }
 
-/**
- * Warnings for copper that cannot carry its current at a 10°C rise: a track narrower than IPC-2221
- * allows, a pour neck (the bottleneck) the same way, and a via barrel whose plating cannot.
- */
-export function narrowWarnings(board: Board, g: Grid, net: DcNetResult, nets: string[], thickness: Map<number, number>, platingMm: number, normalised: boolean): string[] {
-  return narrowText(net.net, narrowFindings(board, g, net, nets, thickness, platingMm, normalised));
-}
-
-/** The warning lines for narrowFindings: at most four narrow tracks by name, then a count. */
-export function narrowText(netName: string, all: NarrowFinding[]): string[] {
-  const tracks = all.filter((f) => f.kind === 'narrow-track');
-  const out = tracks.slice(0, 4).map((f) => f.text);
-  if (tracks.length > 4) out.push(`${netName}: and ${tracks.length - 4} more tracks narrower than IPC-2221 allows for a 10°C rise.`);
-  return [...out, ...all.filter((f) => f.kind !== 'narrow-track').map((f) => f.text)];
-}
-
-/** One piece of copper that cannot carry its current at a 10°C rise (IPC-2221). */
-export interface NarrowFinding {
-  kind: 'narrow-track' | 'choke' | 'via';
+/** One piece of copper too narrow for its current at a 10°C rise (IPC-2221). */
+export interface NarrowCopper {
   net: string;
+  role: 'supply' | 'return';
+  kind: 'track' | 'neck' | 'via';
   at: Pt;
+  /** The layer of a track or neck; a via spans the board. */
+  layer?: number;
+  /** Track width, neck width across the flow, or via drill, mm. */
+  widthMm: number;
+  currentA: number;
+  /** Track or neck: the width IPC-2221 needs for this current, mm. */
+  needMm?: number;
+  /** Via: the current IPC-2221 allows through its barrel, A. */
+  allowA?: number;
+  /** How far over: need ÷ width, or current ÷ allowed. */
+  ratio: number;
+  /** Per amp of load current (no load currents were given). */
+  perAmp: boolean;
   text: string;
-  /** Needed over available (width or current): above 1 is too narrow. Absent on the summary line. */
-  ratio?: number;
 }
 
-/** The same as narrowWarnings, with the place and the kind of each. */
-export function narrowFindings(board: Board, g: Grid, net: DcNetResult, nets: string[], thickness: Map<number, number>, platingMm: number, normalised: boolean): NarrowFinding[] {
-  const out: NarrowFinding[] = [];
+/**
+ * Copper that cannot carry its current at a 10°C rise: a track narrower than IPC-2221 allows, a
+ * pour neck (the bottleneck) the same way, and a via barrel whose plating cannot. Worst first.
+ */
+export function narrowCopper(board: Board, g: Grid, net: DcNetResult, nets: string[], thickness: Map<number, number>, platingMm: number, normalised: boolean): NarrowCopper[] {
+  const out: NarrowCopper[] = [];
   const suffix = perAmp(normalised);
+  const base = { net: net.net, role: net.role, perAmp: normalised };
   const tracks = board.tracks.filter((t) => nets.includes(t.net));
-  const narrowTracks: { worse: number; text: string; at: Pt }[] = [];
   for (const track of tracks) {
     const field = net.layers.find((l) => l.layer === track.layer);
     const thick = thickness.get(track.layer);
@@ -149,14 +148,12 @@ export function narrowFindings(board: Board, g: Grid, net: DcNetResult, nets: st
     const external = externalLayer(board, track.layer);
     const need = ipc2221WidthMm(current, thick, external);
     if (!(need > 0) || track.width >= need * SLACK) continue;
-    narrowTracks.push({
-      at: { x: (track.a.x + track.b.x) / 2, y: (track.a.y + track.b.y) / 2 },
-      worse: need / track.width,
+    out.push({
+      ...base, kind: 'track', at: { x: (track.a.x + track.b.x) / 2, y: (track.a.y + track.b.y) / 2 }, layer: track.layer,
+      widthMm: track.width, currentA: current, needMm: need, ratio: need / track.width,
       text: `${net.net}: ${track.width.toFixed(2)} mm track on ${layerName(board, track.layer)} carries ${current.toFixed(2)} A${suffix}, narrower than the ${need.toFixed(2)} mm IPC-2221 allows for a 10°C rise.`,
     });
   }
-  narrowTracks.sort((a, b) => b.worse - a.worse);
-  for (const t of narrowTracks) out.push({ kind: 'narrow-track', net: net.net, at: t.at, text: t.text, ratio: t.worse });
 
   const peak = net.bottleneck;
   if (peak && !onTrack(tracks, peak.at, g.cell)) {
@@ -169,7 +166,10 @@ export function narrowFindings(board: Board, g: Grid, net: DcNetResult, nets: st
         const external = externalLayer(board, peak.layer);
         const need = ipc2221WidthMm(cut.current, thick, external);
         if (cut.current >= MIN_A && need > 0 && cut.width < need * SLACK)
-          out.push({ kind: 'choke', net: net.net, at: peak.at, ratio: need / cut.width, text: `${net.net}: choke at (${peak.at.x.toFixed(1)}, ${peak.at.y.toFixed(1)}) mm on ${layerName(board, peak.layer)} is ${cut.width.toFixed(2)} mm of copper carrying ${cut.current.toFixed(2)} A${suffix}; IPC-2221 allows that in ${need.toFixed(2)} mm for a 10°C rise.` });
+          out.push({
+            ...base, kind: 'neck', at: peak.at, layer: peak.layer, widthMm: cut.width, currentA: cut.current, needMm: need, ratio: cut.width > 0 ? need / cut.width : Infinity,
+            text: `${net.net}: choke at (${peak.at.x.toFixed(1)}, ${peak.at.y.toFixed(1)}) mm on ${layerName(board, peak.layer)} is ${cut.width.toFixed(2)} mm of copper carrying ${cut.current.toFixed(2)} A${suffix}; IPC-2221 allows that in ${need.toFixed(2)} mm for a 10°C rise.`,
+          });
       }
     }
   }
@@ -184,7 +184,24 @@ export function narrowFindings(board: Board, g: Grid, net: DcNetResult, nets: st
     const allow = ipc2221CurrentA(ringArea(drill, platingMm), !through);
     // Plating thickness is assumed, so a via just over the chart is not called too narrow.
     if (allow > 0 && flow.current > allow * 1.25)
-      out.push({ kind: 'via', net: net.net, at: flow.at, ratio: flow.current / allow, text: `${net.net}: via at (${flow.at.x.toFixed(1)}, ${flow.at.y.toFixed(1)}) mm carries ${flow.current.toFixed(2)} A${suffix} in a ${drill.toFixed(2)} mm drill; IPC-2221 allows ${allow.toFixed(2)} A for a 10°C rise.` });
+      out.push({
+        ...base, kind: 'via', at: flow.at, widthMm: drill, currentA: flow.current, allowA: allow, ratio: flow.current / allow,
+        text: `${net.net}: via at (${flow.at.x.toFixed(1)}, ${flow.at.y.toFixed(1)}) mm carries ${flow.current.toFixed(2)} A${suffix} in a ${drill.toFixed(2)} mm drill; IPC-2221 allows ${allow.toFixed(2)} A for a 10°C rise.`,
+      });
   }
+  return out.sort((a, b) => b.ratio - a.ratio);
+}
+
+/** The narrow-copper warnings as text: at most four tracks are named, then a count. */
+export function narrowWarnings(board: Board, g: Grid, net: DcNetResult, nets: string[], thickness: Map<number, number>, platingMm: number, normalised: boolean): string[] {
+  return narrowText(narrowCopper(board, g, net, nets, thickness, platingMm, normalised));
+}
+
+export function narrowText(items: NarrowCopper[]): string[] {
+  const tracks = items.filter((n) => n.kind === 'track');
+  const out = tracks.slice(0, 4).map((t) => t.text);
+  if (tracks.length > 4) out.push(`${tracks[0].net}: and ${tracks.length - 4} more tracks narrower than IPC-2221 allows for a 10°C rise.`);
+  out.push(...items.filter((n) => n.kind === 'neck').map((n) => n.text));
+  out.push(...items.filter((n) => n.kind === 'via').map((n) => n.text));
   return out;
 }

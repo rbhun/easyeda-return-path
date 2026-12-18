@@ -23,10 +23,11 @@ function viaBoard(off: number) {
 }
 
 test('a via lead the solver calls a detour over 9h² makes the hop a warning, and it is charged', () => {
-  // The CS case: a ground via ~1.1 mm from the signal via. The walk to it encloses more than 9h²,
-  // which the solver reports as an error. That walk is scored as the hop, which is now at least a
-  // note: the finding is a warning and the net loses points for it.
-  const { check } = solve(viaBoard(0.8), 'SIG', 'U1');
+  // The CS case: a ground via near the signal via (2 mm off each axis here; since the look-ahead of
+  // 0.1.135 a closer via gives a walk under 9h²). The walk to it encloses more than 9h², which the
+  // solver reports as an error. That walk is scored as the hop, which is now at least a note: the
+  // finding is a warning and the net loses points for it.
+  const { check } = solve(viaBoard(2), 'SIG', 'U1');
   const b = breakdownOf(check);
   const detour = b.findings.find((f) => f.kind === 'return-detour');
   assert.ok(detour, JSON.stringify(b.findings.map((f) => f.kind)));
@@ -38,7 +39,7 @@ test('a via lead the solver calls a detour over 9h² makes the hop a warning, an
 });
 
 test('every finding names the term that scores it or why it costs nothing; the points add up', () => {
-  for (const off of [0.8, 3]) {
+  for (const off of [0.8, 2, 3]) {
     const { check } = solve(viaBoard(off), 'SIG', 'U1');
     const b = breakdownOf(check);
     assert.equal(b.score, check.score);

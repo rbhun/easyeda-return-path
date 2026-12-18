@@ -88,12 +88,14 @@ test('fixed board: only the bridged split remains', () => {
   const b = boardFrom('fixed', 'object');
   const an = analyzeNet(b, 'CLK');
   assert.deepEqual(design(an), ['warn:split-crossing', 'ok:via-return', 'ok:via-return', 'ok:loop-closure', 'ok:loop-closure']);
-  // Inner1 under the Top runs, Inner2 under the Bottom run up to its split, then Inner1 again:
-  // the return uses both inner planes, changing only at ground vias.
+  // Inner1 under the Top runs. Under the Bottom run Inner2 is split partway: dropping to it means
+  // a hop at the via beside the first signal via and another at C3's via, 3.4 mm off the trace,
+  // about as much loop as staying on Inner1 (1 mm farther) the whole way. Looking three legs
+  // ahead the search sees both and stays on Inner1; changes of plane happen only at ground vias.
   assertReturnSound(b, an);
   const id = (n: string) => b.stackup.copper.find((l) => l.name === n)!.id;
   const used = new Set(an.returnPath.traces.map((t) => t.layer));
-  assert.ok(used.has(id('Inner1')) && used.has(id('Inner2')), `return layers ${[...used]}`);
+  assert.ok(used.has(id('Inner1')), `return layers ${[...used]}`);
 });
 
 test('demo board: the return path runs under the trace, around the slot, and hops off the plane', () => {
@@ -105,8 +107,10 @@ test('demo board: the return path runs under the trace, around the slot, and hop
   const layers = [...new Set(rp.traces.map((t) => t.layer))];
   assert.ok(layers.includes(layer('Inner1')), `return layers ${layers}`);
   assert.ok(rp.length > 20, `return length ${rp.length}`);
-  const detour = rp.traces.find((t) => t.detour);
-  if (detour) assert.equal(detour.layer, layer('Inner1'));
+  // The detour round the slot is on Inner1. A walk of under a millimetre round a signal via's
+  // antipad is drawn as a detour too, on whichever plane the return passes the via in.
+  const len = (pts: { x: number; y: number }[]) => pts.reduce((s, p, i) => (i ? s + Math.hypot(p.x - pts[i - 1].x, p.y - pts[i - 1].y) : 0), 0);
+  for (const t of rp.traces.filter((x) => x.detour && len(x.pts) > 2)) assert.equal(t.layer, layer('Inner1'));
   // Layer changes are the solved vias, not a second line. A pin is a dot on the ground pad.
   assert.ok(rp.jumps.every((j) => j.kind === 'pin' || j.kind === 'supply'));
   for (const j of rp.jumps.filter((x) => x.kind === 'pin')) assert.ok(Math.abs(j.distance - 3.16) < 0.01);

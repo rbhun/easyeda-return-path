@@ -18,3 +18,5 @@ export * from './boardinfo.js';
 export * from './nets.js';
 export * from './fingerprint.js';
 export * from './scoringdoc.js';
+export * from './scorenet.js';
+export * from './fixgain.js';

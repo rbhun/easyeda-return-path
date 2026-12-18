@@ -14,14 +14,15 @@
  * - Request payload (object or JSON string):
  *   - Common: `{ kind: 'hf' | 'dc', requestId?, replyTopic?, draw?: boolean, timeoutMs?: number }`
  *   - HF:     `{ kind: 'hf', net, speed?: number | string, speedHz?: number, drivers? (or driver): string | string[], source?: string,
- *               receivers?: string[], supplyPin?: string, edge?: 'fast' | 'normal' | 'slow', drive?: 'push-pull' | 'open-drain' }`
+ *               receivers?: string[], supplyPin?: string, edge?: 'fast' | 'normal' | 'slow', drive?: 'push-pull' | 'open-drain', fixes?: boolean }`
  *             Roles given here (or in BoardInfo) win over the guesses; the reply tags each role `source: 'input' | 'guessed'`.
+ *     `fixes` tries a fix for the largest deductions and re-scores (slow); default: the panel's "Try fixes" box.
  *   - DC:     `{ kind: 'dc', rail (or net), railNets?: string[], ground?, source?, loads?: string[], currents?: Record<string, number | string> | string,
  *               tolerances?: Record<string, number | string>, focus?: string }`
  * - Reply payload:
  *   `{ requestId?, ok, version, kind?, durationMs, summary?, lines?, findings?, hf?, dc?, logPath?, resultsPath?, error? }`
  */
-import { AnalysisAborted, parseCurrents, parseHz, parseTolerance, type AnalysisStats, type DesignFingerprint, type GradedFinding, type Pt, type RailScore, type ScoreBreakdown } from '@returnpath/core';
+import { AnalysisAborted, parseCurrents, parseHz, parseTolerance, type AnalysisStats, type DcReturnScore, type DesignFingerprint, type GradedFinding, type NarrowCopper, type Pt, type RailScore, type ScoreBreakdown } from '@returnpath/core';
 import extensionConfig from '../extension.json' with { type: 'json' };
 import { isPanelBusy, setPanelBusy } from './panel';
 import { beginRun, checkpoint, endRun, failRun, isRunning, log, logFilePath, recordResult, TimedOut, withTimeout } from './runner';
@@ -107,7 +108,27 @@ export interface PublicHfResult {
 		/** The speed the score was computed for, Hz, and its source. */
 		speedHz?: number;
 		speedSource?: 'input' | 'boardInfo' | 'config' | 'assumed';
+		/**
+		 * The driver's supply pin (`U2.6`) and decap the push-pull edge was graded through. `source`
+		 * says whether each came from the board info (`given`) or was picked from the copper;
+		 * `rejected` lists board-info values that do not fit this driver and were ignored.
+		 */
+		loop?: { supplyPin?: string; supplyNet?: string; decap?: string; source: { supplyPin: 'given' | 'picked'; decap: 'given' | 'picked' }; rejected?: string[] };
+		/** Receivers named in the board info, and whether each part (and pin, when given) is on the net. */
+		receivers?: { part: string; pin?: string; found: boolean }[];
+		/** Narrow spots this net's return shares with nets checked before it, and the nets each is shared with. */
+		chokePoints: { at: Pt; width: number; nets: string[] }[];
+		/** The part of `deductions` those choke points cost. */
+		chokeDeductions: { points: number; text: string; fix: string; at: Pt }[];
+		/** The score without choke deductions: depends only on this net's copper and driver, as an offline run scores it. */
+		scoreWithoutChokes: number;
 	};
+	/**
+	 * For a net below Good: the fix for each of its largest deductions, made on a copy of the board,
+	 * and the score the net gets with it (`from` is the score it was measured from, before choke
+	 * deductions); the last entry, kind `all`, is all of them together. Empty when none helps.
+	 */
+	fixes?: { for: string; kind: 'via' | 'copper' | 'all'; text: string; at: Pt; score: number; from: number }[];
 }
 
 export type RoleSource = 'input' | 'guessed';
@@ -159,6 +180,14 @@ export interface PublicDcResult {
 		residual: number;
 	}[];
 	streamlines: { supply: number; ret: number };
+	/**
+	 * How well the current comes back, 100 / (1 + P) as for HF: the worst ground offset between parts
+	 * that share a signal, the supply route's loop (solved as a signal's return), and the rail's
+	 * ground-current drop along the returns of nets checked for HF. Absent in focus runs.
+	 */
+	returnScore?: DcReturnScore;
+	/** Copper too narrow for its current at a 10°C rise (IPC-2221), on the rail and the ground, worst first. */
+	narrow: (NarrowCopper & { layerName?: string })[];
 	markers: number;
 	warnings: string[];
 	/** Score of the rail with its breakdown, by the same rules as a net. */
@@ -193,6 +222,8 @@ export interface ParsedHfRequest {
 	drive?: 'push-pull' | 'open-drain';
 	draw: boolean;
 	timeoutMs?: number;
+	/** Try fixes for the largest deductions; undefined: the panel's setting. */
+	fixes?: boolean;
 }
 
 export interface ParsedDcRequest {
@@ -566,6 +597,8 @@ function parsePayload(raw: unknown): { kind: 'hf'; req: ParsedHfRequest } | { ki
 		if (obj.supplyPin !== undefined && !supplyPin)
 			throw new Error('Invalid "supplyPin": expected a pin like "U13.4", "U13:VDD" or "VDD".');
 		const receivers = typeof obj.receivers === 'string' ? obj.receivers.split(/[;,\s]+/).filter(Boolean) : parseStringList(obj.receivers, 'receivers');
+		if (obj.fixes !== undefined && typeof obj.fixes !== 'boolean')
+			throw new Error('Invalid "fixes": expected a boolean.');
 		return {
 			kind: 'hf',
 			req: {
@@ -579,6 +612,7 @@ function parsePayload(raw: unknown): { kind: 'hf'; req: ParsedHfRequest } | { ki
 				...(drive ? { drive } : {}),
 				draw,
 				timeoutMs,
+				...(obj.fixes !== undefined ? { fixes: obj.fixes as boolean } : {}),
 			},
 		};
 	}

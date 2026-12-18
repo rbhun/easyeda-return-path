@@ -2,7 +2,7 @@
 // P the sum of one coefficient per finding (error 0.5, warning 0.1, info 0) and weight 1.
 import type { Pt } from '../types.js';
 import { GRADE_COEF, SCORE_FORMULA, statusOf, type Severity3, type Status } from '../returncheck.js';
-import type { NarrowFinding } from './ampacity.js';
+import type { NarrowCopper } from './ampacity.js';
 
 /** IR drop up to this share of the load's tolerance is ok; up to all of it a warning; beyond, an error. */
 export const DROP_OK_SHARE = 0.5;
@@ -25,7 +25,7 @@ export interface RailScoreInput {
   loads: RailLoadInput[];
   supply: { loadDrops: { designator: string; drop: number }[]; unconnected: string[] };
   ret?: { loadDrops: { designator: string; drop: number }[]; unconnected: string[] };
-  narrow: NarrowFinding[];
+  narrow: NarrowCopper[];
 }
 
 export interface RailLoadResult {
@@ -45,7 +45,7 @@ export interface RailLoadResult {
 
 export interface RailFinding {
   severity: Severity3;
-  kind: 'ir-drop' | 'unconnected' | 'narrow-track' | 'choke' | 'via';
+  kind: 'ir-drop' | 'unconnected' | NarrowCopper['kind'];
   text: string;
   at?: Pt;
   load?: string;

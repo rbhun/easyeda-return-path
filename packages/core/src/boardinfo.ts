@@ -17,8 +17,15 @@ export interface NetInfo {
   speedHz?: number;
   /** The parts that drive the net (several when it is driven from either end); empty: no driver loop. */
   driver?: { parts: string[]; pin?: string; pinName?: string };
-  /** Parts, or `part.pin`, that receive the net. */
+  /** Parts, or `part.pin`, that receive the net. A named receiver is never picked as the driver. */
   receivers?: string[];
+  /**
+   * The driver's supply pin that closes the edge not returning into its ground pin: `part.pin`, or
+   * the pin number alone when the net has one driver. Unset: the supply pin nearest the signal pin.
+   */
+  supplyPins?: string[];
+  /** The decap(s) that close that edge (designators). Unset: the shortest pin → cap → pin path. */
+  decaps?: string[];
   diffPartner?: string;
   /** Intended reference, e.g. `GND on In1`. */
   reference?: string;
@@ -28,8 +35,6 @@ export interface NetInfo {
   edge?: 'fast' | 'normal' | 'slow';
   /** Push-pull drivers also close through the supply decap; open-drain does not. */
   drive?: 'push-pull' | 'open-drain';
-  /** The driver's supply pin that the other edge returns through: `U13.4`, `U13:VDD`, `VDD` or `4`. */
-  supplyPin?: string;
   notes?: string;
 }
 
@@ -66,7 +71,7 @@ export interface BoardInfo {
 export const emptyBoardInfo = (): BoardInfo => ({ nets: [], loads: [], layers: [] });
 
 export const BOARD_INFO_COLUMNS = [
-  'row', 'net', 'kind', 'protocol', 'speed', 'driver_part', 'driver_pin', 'driver_pin_name', 'receivers', 'diff_partner', 'reference', 'target', 'edge', 'drive', 'supply_pin',
+  'row', 'net', 'kind', 'protocol', 'speed', 'driver_part', 'driver_pin', 'driver_pin_name', 'receivers', 'supply_pin', 'decap', 'diff_partner', 'reference', 'target', 'edge', 'drive',
   'voltage', 'source_part', 'source_pin', 'load_part', 'load_pin', 'typical_current', 'peak_current', 'tolerance',
   'layer', 'pours', 'splits', 'notes',
 ] as const;
@@ -75,11 +80,11 @@ type Column = typeof BOARD_INFO_COLUMNS[number];
 /** Header spellings that name a column: case, spaces, dashes and a few synonyms do not matter. */
 const ALIASES: Record<string, Column> = {
   type: 'row', rowtype: 'row', speedhz: 'speed', frequency: 'speed', bitrate: 'speed', driver: 'driver_part', driverpart: 'driver_part', driverpin: 'driver_pin',
-  driverpinname: 'driver_pin_name', diffpair: 'diff_partner', diffpartner: 'diff_partner', diffpairpartner: 'diff_partner', reference: 'reference',
+  driverpinname: 'driver_pin_name', supplypins: 'supply_pin', decaps: 'decap', decoupling: 'decap', decappart: 'decap', supplypin: 'supply_pin', diffpair: 'diff_partner', diffpartner: 'diff_partner', diffpairpartner: 'diff_partner', reference: 'reference',
   intendedreference: 'reference', target: 'target', impedancelengthtarget: 'target', impedance: 'target', edgeclass: 'edge',
   drivetype: 'drive', source: 'source_part', sourcepart: 'source_part',
   sourcepin: 'source_pin', load: 'load_part', loadpart: 'load_part', loadpin: 'load_pin', typical: 'typical_current', typicalcurrent: 'typical_current',
-  peak: 'peak_current', peakcurrent: 'peak_current', supplypin: 'supply_pin', driversupplypin: 'supply_pin', supplytolerance: 'tolerance', tol: 'tolerance', splits: 'splits', splitsstargrounds: 'splits', stargrounds: 'splits', note: 'notes',
+  peak: 'peak_current', peakcurrent: 'peak_current', driversupplypin: 'supply_pin', supplytolerance: 'tolerance', tol: 'tolerance', splits: 'splits', splitsstargrounds: 'splits', stargrounds: 'splits', note: 'notes',
 };
 const columnOf = (header: string): Column | undefined => {
   const key = header.toLowerCase().replace(/[^a-z0-9]/g, '');
@@ -218,6 +223,8 @@ export function parseBoardInfoCsv(text: string): ParsedBoardInfo {
         n.driver = { parts, ...(cells.driver_pin ? { pin: cells.driver_pin } : {}), ...(cells.driver_pin_name ? { pinName: cells.driver_pin_name } : {}) };
       }
       if (cells.receivers) n.receivers = list(cells.receivers);
+      if (cells.supply_pin) n.supplyPins = list(cells.supply_pin);
+      if (cells.decap) n.decaps = list(cells.decap);
       if (cells.diff_partner) n.diffPartner = cells.diff_partner;
       if (cells.reference) n.reference = cells.reference;
       if (cells.target) n.target = cells.target;
@@ -231,7 +238,6 @@ export function parseBoardInfoCsv(text: string): ParsedBoardInfo {
         if (drive === 'push-pull' || drive === 'open-drain') n.drive = drive;
         else warnings.push(`line ${line}: drive "${cells.drive}" is not push-pull or open-drain`);
       }
-      if (cells.supply_pin) n.supplyPin = cells.supply_pin;
       if (notes) n.notes = notes;
       info.nets = [...info.nets.filter(x => !sameNet(x.net, n.net)), n];
     }
@@ -281,7 +287,7 @@ export function formatBoardInfoCsv(info: BoardInfo): string {
     out.push(line({
       row: 'net', net: n.net, kind: n.kind, protocol: n.protocol, speed: n.speedHz ? formatHz(n.speedHz) : undefined,
       driver_part: n.driver ? (n.driver.parts.length ? n.driver.parts.join(';') : 'none') : undefined, driver_pin: n.driver?.pin, driver_pin_name: n.driver?.pinName,
-      receivers: n.receivers?.join(';'), diff_partner: n.diffPartner, reference: n.reference, target: n.target, edge: n.edge, drive: n.drive, supply_pin: n.supplyPin, notes: n.notes,
+      receivers: n.receivers?.join(';'), supply_pin: n.supplyPins?.join(';'), decap: n.decaps?.join(';'), diff_partner: n.diffPartner, reference: n.reference, target: n.target, edge: n.edge, drive: n.drive, notes: n.notes,
     }));
   }
   for (const l of info.loads) {

@@ -182,6 +182,7 @@
 			<button id="rerun" title="Read the board again and repeat the last analysis, without the wizard">Rerun last</button>
 			<button id="trace" title="The check that fits the selected track(s), via(s) or pad: HF for every selected signal net (more than ten: scores only, then Trace on a score draws that net), DC for a lone power rail. With a pad or part selected, DC shows only that part's current. While an analysis runs, this button cancels it.">Selected trace</button>
 		</div>
+		<label class="row" style="margin-top: 6px; gap: 6px; align-items: center" title="After an HF check of a net below Good, try a fix for each of its largest deductions (a ground via beside a signal via, or the ground under the trace made whole) on a copy of the board, and show the score each one gives. Each fix tried solves the net again, so a check takes two to five times longer."><input type="checkbox" id="fixes"> Try fixes (slower)</label>
 		<p id="lastRun" class="muted" style="margin: 6px 0 0"></p>
 
 		<h2>Overlay</h2>
@@ -267,6 +268,7 @@
 					// After this state is drawn, so a reply delivered at once is not drawn over.
 					if (stale(s)) setTimeout(function () { send({ cmd: 'adopt', snapshot: newest }); }, 0);
 					$('version').textContent = 'v' + s.version;
+					$('fixes').checked = !!s.tryFixes;
 					var bw = $('busWarn');
 					if (s.busWarning) {
 						bw.textContent = s.busWarning;
@@ -487,6 +489,7 @@
 				});
 				$('trace').onclick = function () { send({ cmd: last && last.busy ? 'cancel' : 'trace' }); };
 				$('reset').onclick = function () { send({ cmd: 'resetStyle' }); };
+				$('fixes').onchange = function () { send({ cmd: 'tryFixes', on: $('fixes').checked }); };
 
 				if (!api || !api.sys_MessageBus) {
 					$('state').textContent = 'This window cannot reach the EasyEDA API. Send the saved log (Return Path > Show Saved Log...).';

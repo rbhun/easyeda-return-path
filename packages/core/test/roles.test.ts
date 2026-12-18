@@ -48,8 +48,8 @@ test('an MCU output is powered from VDD, not the nearer VDDA', () => {
   const loop = driverLoop(b, 'U1', 'MOSI', 'GND');
   assert.equal(loop?.supplyPin?.net, '3V3', JSON.stringify(loop?.supplyPin));
   // A supply pin given as input wins over the guess.
-  assert.equal(driverLoop(b, 'U1', 'MOSI', 'GND', 'U1.2')?.supplyPin?.net, '3V3A');
-  assert.equal(driverLoop(b, 'U1', 'MOSI', 'GND', 'VDDA')?.supplyPin?.net, '3V3A');
+  assert.equal(driverLoop(b, 'U1', 'MOSI', 'GND', { supplyPins: { U1: 'U1.2' } })?.supplyPin?.net, '3V3A');
+  assert.equal(driverLoop(b, 'U1', 'MOSI', 'GND', { supplyPins: { U1: 'VDDA' } })?.supplyPin?.net, '3V3A');
 });
 
 test('a pull-up on an SPI output does not make it open-drain; on an IRQ line it does', () => {

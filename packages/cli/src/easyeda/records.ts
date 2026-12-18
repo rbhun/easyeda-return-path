@@ -30,8 +30,11 @@ function fromArray(arr: unknown[]): Rec | null {
   if (typeof type !== 'string') return null;
   const rest = arr.slice(1);
   if (type === 'ATTR') {
-    // Seen both as [id, group, parent, layer, x, y, key, value, ...] and [id, group, parent, layer, key, value, ...].
+    // Seen both as [id, group, parent, layer, x, y, key, value, ...] and [id, group, parent, layer, key, value, ...],
+    // and in an .epro's symbols as [id, parent, key, value, x, y, ...] (no group, no layer, no key after x, y).
     const withPos = typeof rest[4] !== 'string';
+    if (withPos && typeof rest[2] === 'string' && typeof rest[6] !== 'string')
+      return { type, id: String(rest[0]), parentId: rest[1], layerId: undefined, key: rest[2], value: rest[3] };
     return { type, id: String(rest[0]), parentId: rest[2], layerId: rest[3], key: withPos ? rest[6] : rest[4], value: withPos ? rest[7] : rest[5] };
   }
   if (type === 'HEAD') return { type, id: '', ...(rest[0] as object) };

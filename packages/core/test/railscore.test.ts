@@ -39,11 +39,11 @@ test('a drop over half the tolerance is a warning, over all of it an error; the 
 test('an unconnected load is an error and each IPC-2221 neck a warning; per-amp results are not graded', () => {
   const r = scoreRail(base({
     supply: { loadDrops: [], unconnected: ['U2'] },
-    narrow: [{ kind: 'choke', net: '3V3', at: { x: 1, y: 2 }, text: 'choke', ratio: 1.5 }],
+    narrow: [{ kind: 'neck', role: 'supply', net: '3V3', at: { x: 1, y: 2 }, widthMm: 0.2, currentA: 1, needMm: 0.3, ratio: 1.5, perAmp: false, text: 'choke' }],
   }));
   assert.deepEqual(r.findings.map((f) => f.severity).sort(), ['error', 'info', 'warning'].sort());
   assert.ok(r.score < 70);
-  const perAmp = scoreRail(base({ normalised: true, narrow: [{ kind: 'via', net: '3V3', at: { x: 0, y: 0 }, text: 'via' }] }));
+  const perAmp = scoreRail(base({ normalised: true, narrow: [{ kind: 'via', role: 'supply', net: '3V3', at: { x: 0, y: 0 }, widthMm: 0.3, currentA: 1, allowA: 0.5, ratio: 2, perAmp: true, text: 'via' }] }));
   assert.equal(perAmp.score, 100);
   assert.ok(perAmp.findings.every((f) => f.severity === 'info' && f.why));
 });

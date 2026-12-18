@@ -16,16 +16,20 @@ export function splitEpru(text: string): { type: string; uuid: string; text: str
   return docs.map((d) => ({ type: d.type, uuid: d.uuid, text: d.lines.join('\n') }));
 }
 
-/** Pin number → pin name of a SYMBOL document (each PIN carries "Pin Number" and "Pin Name" ATTRs). */
+/**
+ * Pin number → pin name of a SYMBOL document: each PIN carries "Pin Number" and "Pin Name" ATTRs
+ * (.epro2), or "NUMBER" and "NAME" (an .epro's .esym files).
+ */
 export function symbolPinNames(text: string): Map<string, string> {
   const byPin = new Map<string, { number?: string; name?: string }>();
   for (const r of parseRecords(text)) {
     if (r.type !== 'ATTR' || !r.parentId) continue;
     const key = String(r.key);
-    if (key !== 'Pin Number' && key !== 'Pin Name') continue;
+    const number = key === 'Pin Number' || key === 'NUMBER';
+    if (!number && key !== 'Pin Name' && key !== 'NAME') continue;
     const id = String(r.parentId);
     const p = byPin.get(id) ?? {};
-    if (key === 'Pin Number') p.number = String(r.value);
+    if (number) p.number = String(r.value);
     else p.name = String(r.value);
     byPin.set(id, p);
   }
@@ -41,12 +45,27 @@ export interface ProjectPinNames {
   byDesignator: Map<string, Map<string, string>>;
 }
 
-/** Pin names of an unzipped `.epro2` (its `.epru` documents). */
+/**
+ * Pin names of an unzipped project: an `.epro2` (its `.epru` documents), or an `.epro` (devices in
+ * `project.json`, symbols in `SYMBOL/*.esym`, PCBs in `PCB/*.epcb`), so the CLI names pins as
+ * EasyEDA's netlist does for the extension.
+ */
 export function projectPinNames(entries: Record<string, Uint8Array>): ProjectPinNames {
   const deviceSymbol = new Map<string, string>();
   const symbolPins = new Map<string, Map<string, string>>();
   const pcbs: string[] = [];
   for (const [name, data] of Object.entries(entries)) {
+    const stem = name.split('/').pop()!.split('.')[0];
+    if (name.endsWith('.esym')) symbolPins.set(stem, symbolPinNames(strFromU8(data)));
+    else if (name.endsWith('.epcb')) pcbs.push(strFromU8(data));
+    else if (name.split('/').pop() === 'project.json') {
+      try {
+        const devices = (JSON.parse(strFromU8(data)) as { devices?: Record<string, { uuid?: string; attributes?: { Symbol?: unknown } }> }).devices ?? {};
+        for (const [uuid, d] of Object.entries(devices)) if (typeof d.attributes?.Symbol === 'string') deviceSymbol.set(d.uuid ?? uuid, d.attributes.Symbol);
+      } catch {
+        // Not an .epro project file: no devices from it.
+      }
+    }
     if (!name.endsWith('.epru')) continue;
     for (const doc of splitEpru(strFromU8(data))) {
       if (doc.type === 'DEVICE') {

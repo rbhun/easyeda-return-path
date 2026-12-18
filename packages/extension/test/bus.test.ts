@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
-import { analyzeNet } from '@returnpath/core';
+import { analyzeNet, pickDrivers } from '@returnpath/core';
 import { parseEasyEdaPcb } from '@returnpath/cli/parse';
 import { buildEpro } from '@returnpath/cli/synth';
 import { buildDcEpro } from '@returnpath/cli/synth-dc';
@@ -76,6 +76,8 @@ test('public bus HF run via publishPublic returns structured findings, log paths
 	assert.ok(Array.isArray(scoring.findings) && scoring.findings.length > 0);
 	if (reply.hf.score < 100) assert.ok(scoring.deductions.length > 0, 'a score under 100 names its deductions');
 	for (const d of scoring.deductions) assert.ok(d.points > 0 && d.text && d.fix && Number.isFinite(d.at.x));
+	// Fixes are tried only when asked (the panel's "Try fixes" box, off by default, or fixes: true).
+	assert.deepEqual(reply.hf.fixes, []);
 	assert.equal(reply.findings.length, expected.length);
 	assert.match(reply.summary, /^CLK: \d+ finding\(s\), \d+ overlay marker\(s\)\.$/);
 	assert.ok(reply.hf.markers > 0 && mock.markers.length === reply.hf.markers);
@@ -90,7 +92,39 @@ test('public bus HF run via publishPublic returns structured findings, log paths
 	assert.equal(mock.toasts.length, 0);
 });
 
-test('public bus HF run supports draw: false and omits driver when ambiguous without asking', async () => {
+test('the panel "Try fixes" box is off by default; ticked, an HF check tries fixes, as fixes: true over the bridge does', async () => {
+	const mock = activateWith(demoBoard);
+	await ext.showPanel();
+	const states = () => mock.published.filter(p => p.topic === 'returnpath.panel.state').map(p => p.message);
+	const html = (await import('node:fs')).readFileSync(new URL('../iframe/index.html', import.meta.url), 'utf8');
+	assert.ok(html.includes('id="fixes"') && html.includes("cmd: 'tryFixes', on: $('fixes').checked") && html.includes('$(\'fixes\').checked = !!s.tryFixes'), 'the page has the box, sends it and shows the saved state');
+	mock.panelSend({ cmd: 'hello' });
+	assert.equal(states().at(-1).tryFixes, false);
+	const run = async (extra: Record<string, unknown> = {}) => {
+		const replyP = waitForReply(mock);
+		mock.eda.sys_MessageBus.publishPublic(TOPIC_PUBLIC_RUN, { kind: 'hf', net: 'CLK', drivers: 'U1', draw: false, ...extra });
+		return replyP;
+	};
+	const off = await run();
+	assert.ok(off.hf.score < 90, `CLK ${off.hf.score}`);
+	assert.deepEqual(off.hf.fixes, [], 'not tried by default');
+	const asked = await run({ fixes: true });
+	assert.ok(asked.hf.fixes.length > 0, 'fixes: true tries them');
+	for (const f of asked.hf.fixes) assert.ok(f.score > f.from && f.text && Number.isFinite(f.at.x));
+	assert.ok(asked.lines.some((l: string) => /^Fix: .* → \d+\/100 \(\+\d+\)\.$/.test(l)), 'the report lists them');
+	mock.panelSend({ cmd: 'tryFixes', on: true });
+	for (let i = 0; i < 40 && !states().at(-1).tryFixes; i++)
+		await new Promise(r => setTimeout(r, 25));
+	assert.equal(states().at(-1).tryFixes, true, 'the box stays ticked');
+	assert.deepEqual((await run()).hf.fixes, asked.hf.fixes, 'the box ticked: tried');
+	assert.deepEqual((await run({ fixes: false })).hf.fixes, [], 'fixes: false wins over the box');
+	mock.panelSend({ cmd: 'tryFixes', on: false });
+	for (let i = 0; i < 40 && states().at(-1).tryFixes; i++)
+		await new Promise(r => setTimeout(r, 25));
+	assert.deepEqual((await run()).hf.fixes, []);
+});
+
+test('public bus HF run supports draw: false and, when the pin names do not settle the driver, scores the one pickDrivers picks without asking', async () => {
 	const mock = activateWith(demoBoard);
 	const replyP = waitForReply(mock);
 	mock.eda.sys_MessageBus.publishPublic(TOPIC_PUBLIC_RUN, {
@@ -103,7 +137,11 @@ test('public bus HF run supports draw: false and omits driver when ambiguous wit
 
 	assert.equal(reply.ok, true);
 	assert.equal(reply.requestId, 'hf-nodraw');
-	assert.deepEqual(reply.hf.drivers, []);
+	// The same driver the CLI audit and the tests score (no pin names on the demo board: a fallback).
+	const pick = pickDrivers(demoBoard, 'CLK');
+	assert.equal(pick.source, 'fallback');
+	assert.deepEqual(reply.hf.drivers, pick.drivers);
+	assert.equal(reply.hf.scoring.driver, pick.drivers[0]);
 	assert.equal(reply.hf.markers, 0);
 	assert.equal(mock.markers.length, 0);
 	assert.equal(mock.dialogs.length, 0);
@@ -223,6 +261,10 @@ test('public bus returns clear errors when PCB is not focused, args are invalid,
 	const badSpeed = await mock.eda.sys_MessageBus.rpcCallPublic(TOPIC_PUBLIC_RUN, { kind: 'hf', net: 'CLK', speed: 'fast', requestId: 'e-speed' }) as any;
 	assert.equal(badSpeed.ok, false);
 	assert.match(badSpeed.error, /Invalid "speed"/);
+
+	const badFixes = await mock.eda.sys_MessageBus.rpcCallPublic(TOPIC_PUBLIC_RUN, { kind: 'hf', net: 'CLK', fixes: 'yes', requestId: 'e-fixes' }) as any;
+	assert.equal(badFixes.ok, false);
+	assert.match(badFixes.error, /Invalid "fixes"/);
 
 	const unknownNet = await mock.eda.sys_MessageBus.rpcCallPublic(TOPIC_PUBLIC_RUN, { kind: 'hf', net: 'NO_SUCH_NET', requestId: 'e-unknown' }) as any;
 	assert.equal(unknownNet.ok, false);
@@ -510,6 +552,44 @@ test('mcp.rcp.startAnalysis runs HF using configured defaults, draws overlay, su
 	assert.equal(slowRes.ok, true, slowRes.error);
 });
 
+test('board-info supply pin, decap and receiver pins reach the live score, and hf.scoring says what was used', async () => {
+	const mock = activateWith(demoBoard);
+	const run = async () => {
+		const r = await mock.eda.sys_MessageBus.rpcCallPublic('mcp.rcp.startAnalysis', { kind: 'hf', net: 'CLK', waitMs: 15_000 }) as any;
+		assert.equal(r.ok, true, r.error);
+		return r.data.result.hf;
+	};
+	const set = async (net: Record<string, unknown>) => {
+		const r = await mock.eda.sys_MessageBus.rpcCallPublic('mcp.rcp.setConfig', { boardInfo: { nets: [{ net: 'CLK', driver: 'U1', edge: 'fast', drive: 'push-pull', ...net }] } }) as any;
+		assert.equal(r.ok, true, r.error);
+		return r.data.config.boardInfo.nets.find((n: any) => n.net === 'CLK');
+	};
+
+	await set({});
+	const picked = await run();
+	assert.deepEqual(picked.scoring.loop, { supplyPin: 'U1.3', supplyNet: '3V3', decap: 'C1', source: { supplyPin: 'picked', decap: 'picked' } });
+	assert.equal(picked.scoring.receivers, undefined);
+
+	// Named over the bridge: one value or a list, a bare pin number for the only driver.
+	const stored = await set({ supplyPin: '3', decaps: ['C2'], receivers: ['U2.1', 'U2.9'] });
+	assert.deepEqual([stored.supplyPins, stored.decaps, stored.receivers], [['3'], ['C2'], ['U2.1', 'U2.9']]);
+	const given = await run();
+	assert.deepEqual(given.scoring.loop, { supplyPin: 'U1.3', supplyNet: '3V3', decap: 'C2', source: { supplyPin: 'given', decap: 'given' } });
+	assert.deepEqual(given.scoring.receivers, [{ part: 'U2', pin: '1', found: true }, { part: 'U2', pin: '9', found: false }]);
+	assert.ok(given.scoring.findings.some((f: any) => /decap C2/.test(f.text)), 'the named decap is the one graded');
+
+	// A decap that is not across the driver's pair is reported, and the copper picks instead.
+	await set({ supplyPin: null, decap: 'U2' });
+	const bad = await run();
+	assert.deepEqual(bad.scoring.loop, { supplyPin: 'U1.3', supplyNet: '3V3', decap: 'C1', source: { supplyPin: 'picked', decap: 'picked' }, rejected: ['U2'] });
+	assert.equal(bad.score, picked.score);
+
+	// Cleared: the copper picks again, with nothing to report.
+	const cleared = await set({ decaps: [] });
+	assert.deepEqual([cleared.supplyPins, cleared.decaps], [[], []]);
+	assert.deepEqual((await run()).scoring.loop, picked.scoring.loop);
+});
+
 test('mcp.rcp.startAnalysis runs DC using configured defaults and rejects oversized HF batches', async () => {
 	const mock = activateWith(dcBoard);
 
@@ -530,6 +610,16 @@ test('mcp.rcp.startAnalysis runs DC using configured defaults and rejects oversi
 	assert.equal(dcRun.data.result.dc.ground, 'GND');
 	assert.equal(dcRun.data.result.dc.source, 'U1');
 	assert.ok(dcRun.data.result.dc.nets.some((n: { role: string }) => n.role === 'supply'));
+	// Scored on the return, with the structured width check beside it.
+	const rs = dcRun.data.result.dc.returnScore;
+	assert.ok(rs && Number.isInteger(rs.score) && rs.score >= 0 && rs.score <= 100, JSON.stringify(rs));
+	assert.ok(['Good', 'Fair', 'Needs work'].includes(rs.status));
+	assert.ok(Array.isArray(rs.terms) && Array.isArray(rs.offsets) && Array.isArray(rs.loops) && Array.isArray(rs.shared));
+	assert.ok(rs.loops.some((l: { net: string }) => l.net === '3V3'), 'the rail route is assessed');
+	assert.deepEqual(rs.budgets, { offsetBudgetV: 0.01 });
+	assert.ok(Array.isArray(dcRun.data.result.dc.narrow));
+	for (const n of dcRun.data.result.dc.narrow) assert.ok(n.ratio > 1 && n.text && ['track', 'neck', 'via'].includes(n.kind));
+	assert.ok(dcRun.data.result.lines.some((l: string) => /^Return score \d+\/100/.test(l)), 'the report has the score line');
 	assert.equal(mock.dialogs.length, 0);
 
 	// Oversized HF batch (> 10 nets) is rejected cleanly.

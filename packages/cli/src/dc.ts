@@ -1,6 +1,6 @@
 // `returnpath --dc <rail>`: wizard step 1 without the dialogs (guess, overridable by flags), the DC
 // solve, and the renders. Pure apart from the returned file list; cli.ts does the writing.
-import { buildDcSetup, DRAWN_STREAMS, guessRailGroup, guessRails, parseCurrents, railLabel, resolveNet, solveDc, traceStreamlines, type Board, type DcResult, type RailsGuess, type Streamline } from '@returnpath/core';
+import { buildDcSetup, dcReturnScore, DRAWN_STREAMS, guessRailGroup, guessRails, parseCurrents, railLabel, resolveNet, solveDc, traceStreamlines, type Board, type DcResult, type DcReturnScore, type RailsGuess, type Streamline } from '@returnpath/core';
 import { renderDc } from './render/dc-svg.js';
 
 export interface DcCliOptions {
@@ -29,6 +29,8 @@ export function describeGuess(g: RailsGuess): string {
 export interface DcRun {
   result: DcResult;
   streamlines: { supply: Streamline[]; ret: Streamline[] };
+  /** Scored on the return, as the extension scores it (no HF returns offline). */
+  returnScore?: DcReturnScore;
 }
 
 export function runDc(board: Board, o: DcCliOptions): DcRun {
@@ -46,6 +48,7 @@ export function runDc(board: Board, o: DcCliOptions): DcRun {
   return {
     result,
     streamlines: { supply: traceStreamlines(result.grid, result.supply, DRAWN_STREAMS), ret: result.ret ? traceStreamlines(result.grid, result.ret, DRAWN_STREAMS) : [] },
+    ...(result.ret ? { returnScore: dcReturnScore(board, result) } : {}),
   };
 }
 
@@ -98,6 +101,8 @@ export function dcReport(board: Board, run: DcRun) {
     cellMm: r.grid.cell,
     copperThicknessMm: Object.fromEntries([...r.thickness].map(([id, t]) => [layerName(id), t])),
     warnings: r.warnings,
+    ...(run.returnScore ? { returnScore: run.returnScore } : {}),
+    narrow: r.narrow.map((n) => ({ ...n, ...(n.layer !== undefined ? { layerName: layerName(n.layer) } : {}) })),
     supply: net(r.supply, run.streamlines.supply),
     return: net(r.ret, run.streamlines.ret),
   };
