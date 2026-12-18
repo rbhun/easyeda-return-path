@@ -2,6 +2,12 @@
 
 Every change raises the patch number (`0.1.x`) and adds an entry here, newest first. The major and minor numbers change only when the owner declares a milestone; that entry's heading then ends with `- Milestone: <name>`. One version covers the whole repository: `packages/extension/extension.json` and every workspace `package.json` carry it, and the `.eext` file name includes it. `npm run check:version` checks this, and CI checks on pull requests that only the patch number went up (unless a milestone is declared).
 
+## [0.1.138] - 2026-12-18
+
+A Claude Code session started in the cloud, to take jobs while the owner's computer is off, had none of the project's working rules.
+
+- **`CLAUDE.md`** at the root, read by every Claude Code session: fix general causes and never tune a named net; extension and CLI agree through the core; a test with every solver change; the version and changelog rule; never change the uuid; typecheck and the full tests before a push, and ask before pushing to main; commit only the job's files; nothing private in the package. It also says what the repository lacks (the real board, so the real-board tests skip; EasyEDA itself), where builds are published, and the open spur-cost issue.
+
 ## [0.1.137] - 2026-12-06
 
 Someone who found the extension in the marketplace and wanted to improve it had no invitation and no guide.
