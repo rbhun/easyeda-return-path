@@ -467,3 +467,51 @@ test('a short gap does not pull the return off the plane for the rest of the tra
   const check = checkReturn(b, an, { edge: 'normal', drive: 'push-pull', driver: 'U1' });
   assert.ok(check.score >= 90, `score ${check.score}`);
 });
+
+test('collapseTightHairpins resumes a span back and gives the same route as restarting from the start', () => {
+  // The previous algorithm: every pass rescans from the first point.
+  const reference = (pts: Pt[], span = HAIRPIN_SPAN_MM): Pt[] => {
+    let cur = pts;
+    for (let pass = 0; pass < 64; pass++) {
+      let next = cur;
+      scan: for (let i = 0; i < cur.length - 1; i++) {
+        const hx = cur[i + 1].x - cur[i].x;
+        const hy = cur[i + 1].y - cur[i].y;
+        if (!hx && !hy) continue;
+        let arc = 0;
+        for (let j = i + 1; j < cur.length - 1; j++) {
+          arc += dist(cur[j], cur[j + 1]);
+          if (arc > span) break;
+          if (j < i + 2) continue;
+          const jx = cur[j + 1].x - cur[j].x;
+          const jy = cur[j + 1].y - cur[j].y;
+          if (!jx && !jy) continue;
+          if ((hx * jx + hy * jy) / (Math.hypot(hx, hy) * Math.hypot(jx, jy)) > -0.5) continue;
+          next = cur.slice(0, i + 1).concat(cur.slice(j));
+          break scan;
+        }
+      }
+      if (next.length === cur.length) break;
+      cur = next;
+    }
+    return cur;
+  };
+  // A long route with many tight folds of different sizes, some within a span of each other.
+  let seed = 7;
+  const rnd = () => ((seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648);
+  const pts: Pt[] = [{ x: 0, y: 0 }];
+  const c = 0.0762;
+  for (let k = 0; k < 400; k++) {
+    const p = pts[pts.length - 1];
+    const r = rnd();
+    if (r < 0.15) {
+      // A fold: a cell or two sideways, then back.
+      const n = 1 + Math.floor(rnd() * 3);
+      for (let m = 1; m <= n; m++) pts.push({ x: p.x, y: p.y + m * c });
+      pts.push({ x: p.x + c, y: p.y + (n - 1) * c * rnd() });
+    } else pts.push({ x: p.x + c, y: p.y + (r < 0.3 ? c : 0) });
+  }
+  const want = reference(pts);
+  assert.ok(want.length < pts.length, 'the fixture has folds to collapse');
+  assert.deepEqual(collapseTightHairpins(pts), want);
+});

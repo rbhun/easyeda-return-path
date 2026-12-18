@@ -2,6 +2,15 @@
 
 Every change raises the patch number (`0.1.x`) and adds an entry here, newest first. The major and minor numbers change only when the owner declares a milestone; that entry's heading then ends with `- Milestone: <name>`. One version covers the whole repository: `packages/extension/extension.json` and every workspace `package.json` carry it, and the `.eext` file name includes it. `npm run check:version` checks this, and CI checks on pull requests that only the patch number went up (unless a milestone is declared).
 
+## [0.1.141] - 2026-12-18
+
+On a large net the analysis held the host for over a second without yielding: `large net: the analysis yields to the host in short slices and finishes` failed on a loaded machine (1241 ms against its 800 ms limit), and in EasyEDA the window would stall for as long. Two stretches had no tick: the return solver's clean-up of its route (609 ms on the 600-segment test net, with nothing else running) and the drawn detour after each slot detour (up to about 300 ms).
+
+- **Hairpin collapse in linear time.** `collapseTightHairpins` rescanned the route from its first point after every fold it removed. It now resumes one hairpin span (25 mil) before the fold, which nothing earlier can reach, so the route it returns is the same (a test checks this against the old scan on a long route with many folds). 213 ms to a few ms on the test net.
+- **The route's projection onto the trace ticks.** `post`, which snaps the return back onto the centreline and measures each detour, is now steps and ticks as it walks the route.
+- **The drawn detour ticks.** After a slot's detour, the line drawn for it (up to four geodesics at different insets) ran in one go; it now runs as steps inside the gap analysis.
+- Results are unchanged. On the test net the longest stretch without a tick dropped from 609 ms to about 200 ms.
+
 ## [0.1.140] - 2026-12-18
 
 The return solver charged a short spur out to a ground via and back about twice its real area. Each step was costed by its whole length times its distance from the trace, both ways: walking out to a via 2 mm off the trace and back on the other plane paid about 2² mm² on top of the via's own area between the planes (2 × 1.065 mm² on PCB1's stackup), though the two legs lie over each other and enclose nothing between them. The return then rode the farther plane for millimetres to reach a ground via close to the trace.

@@ -726,12 +726,22 @@ const DRAWN_INSETS = [0.1, 0.05, 0.02];
  * a and b (ends at a gap edge, close to the copper edge, step straight in), along the edge where none does.
  */
 function drawnGeodesic(region: Paths, a: Pt, b: Pt, maxNodes?: number) {
+  return runSync(drawnGeodesicSteps(region, a, b, maxNodes));
+}
+
+/**
+ * drawnGeodesic as steps, for callers that are steps themselves. Run in one go it tried up to four
+ * geodesics after the detour's own without a tick: a few hundred ms without yielding to the host
+ * on a large net.
+ */
+function* drawnGeodesicSteps(region: Paths, a: Pt, b: Pt, maxNodes?: number): Steps<Detour | null> {
   const o = { minHoleArea: DRAWN_HOLE_AREA, window: 5, maxNodes };
   for (const inset of DRAWN_INSETS) {
-    const d = geodesic(region, a, b, { ...o, inset, snapEnds: 2 * inset });
-    if (d) return d;
+    const d = yield* geodesicSteps(region, a, b, { ...o, inset, snapEnds: 2 * inset });
+    if (d && d !== TOO_COMPLEX) return d;
   }
-  return geodesic(region, a, b, o);
+  const d = yield* geodesicSteps(region, a, b, o);
+  return d === TOO_COMPLEX ? null : d;
 }
 
 /**
@@ -891,7 +901,7 @@ function* analyzeChain(ctx: Context, chain: Chain, ownVias: Via[], findings: Fin
         const loop = [...direct, ...[...det.path].reverse()];
         // A coplanar detour starts beside the trace and can come out shorter than the centreline.
         gap.detour = { ...det, directLength, extraLength: Math.max(0, det.length - directLength), loopArea: enclosedArea(loop), loop };
-        gap.drawn = drawnGeodesic(lc.byNet.get(before!)!, pa, pb, opts.maxDetourNodes)?.path;
+        gap.drawn = (yield* drawnGeodesicSteps(lc.byNet.get(before!)!, pa, pb, opts.maxDetourNodes))?.path;
         if (gap.detour.extraLength < opts.slotDetour.ignore) {
           minorGaps.push(gap);
           continue;

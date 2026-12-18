@@ -9,7 +9,7 @@
 // return is that centreline. The search runs only where the centreline itself is off the copper,
 // and only that is a detour.
 import { buildChains } from './analyze.js';
-import type { Steps } from './budget.js';
+import { ticker, type Steps } from './budget.js';
 import { isGroundNet, returnPads } from './dc/rails.js';
 import { cellCentre, fillPaths, fillTrack, inGrid, supercover, type Grid } from './dc/raster.js';
 import { driverEntry, guessDrivers, isPassive } from './driver.js';
@@ -654,10 +654,18 @@ export function collapseTightHairpins<T extends Pt>(
 ): T[] {
   if (pts.length < 4) return pts;
   let cur = pts;
+  // Each pass collapses the first hairpin from `start` on. Nothing before the last one collapsed
+  // changed except within one span of it, so the next pass starts a span back, not at the
+  // beginning: restarting from 0 made a long route with many folds quadratic (hundreds of ms
+  // without a yield on a 600-segment net).
+  let start = 0;
   for (let pass = 0; pass < 64; pass++) {
-    const next = collapseTightHairpinsOnce(cur, spanMm, sameGroup);
-    if (next.length === cur.length) return next.length >= 2 ? next : pts;
-    cur = next;
+    const hit = collapseTightHairpinsOnce(cur, spanMm, sameGroup, start);
+    if (!hit) return cur.length >= 2 ? cur : pts;
+    cur = hit.pts;
+    let k = hit.at;
+    for (let arc = 0; k > 0 && arc <= spanMm; k--) arc += dist(cur[k - 1], cur[k]);
+    start = Math.max(0, k - 1);
   }
   return cur.length >= 2 ? cur : pts;
 }
@@ -666,9 +674,10 @@ function collapseTightHairpinsOnce<T extends Pt>(
   pts: T[],
   spanMm: number,
   sameGroup: (a: T, b: T) => boolean,
-): T[] {
+  start: number,
+): { pts: T[]; at: number } | null {
   // Heading at segment i is pts[i] → pts[i+1]. A ~180° within spanMm of path length is a hairpin.
-  for (let i = 0; i < pts.length - 1; i++) {
+  for (let i = start; i < pts.length - 1; i++) {
     const hi = unitStep(pts[i], pts[i + 1]);
     if (!hi) continue;
     let arc = 0;
@@ -681,17 +690,12 @@ function collapseTightHairpinsOnce<T extends Pt>(
       if (!hj) continue;
       if (hi.x * hj.x + hi.y * hj.y > HAIRPIN_REVERSE_DOT) continue;
       // Drop the interior of the fold; keep the segment start and the first point of the reverse heading.
-      return pts.slice(0, i + 1).concat(pts.slice(j));
+      return { pts: pts.slice(0, i + 1).concat(pts.slice(j)), at: i };
     }
   }
-  return pts;
+  return null;
 }
 
-/**
- * The signal's track tree as branches from the driver pin: first the run to the farthest end
- * (along the copper; to `prefer` when it is an end), then every other end from the junction
- * where it leaves the part already listed. Each branch starts at a vertex of an earlier one.
- */
 function traceBranches(given: Track[], from: Pt, prefer?: Pt): Pt[][] {
   const key = (p: Pt) => `${Math.round(p.x * 50)},${Math.round(p.y * 50)}`;
   // A track whose end lands part-way along another (a T onto the middle of a segment) joins it
@@ -1579,7 +1583,7 @@ export function* solveReturnCost(board: Board, signal: string, ref: Map<number, 
       : [];
   // Not even the start was reached: nothing is drawn, and the whole trace is unreached.
   if (!raws.length) return { traces: [], marks: [], vias: [], length: 0, notes: unreachedNote(), unreached };
-  const drawns: ReturnType<typeof post>[] = [];
+  const drawns: PostResult[] = [];
   for (const [ri, raw] of raws.entries()) {
   // A later stop can sit in a dead-end pocket of the pour. The search is then forced in and back
   // out through the same cells: a 180 with no enclosed area. Dropping that loop leaves the path
@@ -1608,7 +1612,7 @@ export function* solveReturnCost(board: Board, signal: string, ref: Map<number, 
     route = [...head, ...rest];
   }
 
-  const one = post(route, lines, h, cell, sheets);
+  const one = yield* post(route, lines, h, cell, sheets);
   if (closurePick.at) {
     const at = closurePick.at;
     one.vias = one.vias.filter((v) => dist(v.at, at) > 0.75);
@@ -1752,13 +1756,23 @@ interface Tagged extends Pt {
   detour: boolean;
 }
 
-function post(
+interface PostResult {
+  pts: Path;
+  tagged: Tagged[];
+  marks: CostMark[];
+  detours: { at: Pt; area: number }[];
+  vias: CostVia[];
+}
+
+function* post(
   raw: Raw[],
   lines: Line[],
   h: number,
   cell: number,
   sheets: Map<number, Paths>,
-): { pts: Path; tagged: Tagged[]; marks: CostMark[]; detours: { at: Pt; area: number }[]; vias: CostVia[] } {
+): Steps<PostResult> {
+  // Projecting a long route onto the trace takes hundreds of ms on a large net: tick as it goes.
+  const tick = ticker('return path', 64);
   // On the projected trace: the seeded cells. Anything past one cell has left it.
   const left = (d: number) => d > cell * 1.25;
   const tagged: Tagged[] = [];
@@ -1768,6 +1782,7 @@ function post(
   const h2 = h * h;
   let i = 0;
   while (i < raw.length) {
+    yield* tick.tick();
     if (!left(raw[i].d)) {
       tagged.push({ ...raw[i], detour: false });
       i++;
@@ -1818,6 +1833,7 @@ function post(
       const n = Math.max(1, Math.ceil(pl.length / step));
       const spans: { on: boolean; s0: number; s1: number }[] = [];
       for (let k = 0; k <= n; k++) {
+        yield* tick.tick();
         const s = (pl.length * k) / n;
         const on = coverOf(pl.at(s)) !== null;
         const last = spans[spans.length - 1];
@@ -1826,7 +1842,11 @@ function post(
       }
       // In path order: sorting by the foot scrambled a detour that goes out and comes back (its
       // far end became the last point, and the walk back was lost: a broken line).
-      const placed = raw.slice(i, j).map((p) => ({ p, s: pl.project(p) }));
+      const placed: { p: Raw; s: number }[] = [];
+      for (const p of raw.slice(i, j)) {
+        yield* tick.tick();
+        placed.push({ p, s: pl.project(p) });
+      }
       let offFrom = 0;
       for (const span of spans) {
         if (span.on) {
@@ -1861,6 +1881,7 @@ function post(
       const pts = raw.slice(i, j);
       const on: Pt[] = [];
       for (const p of pts) {
+        yield* tick.tick();
         const hit = project(lines, p);
         const foot = hit ? hit.line.line.at(hit.s) : null;
         const cover = foot ? coverOf(foot) : null;
