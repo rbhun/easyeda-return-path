@@ -137,7 +137,9 @@ test('a gap the projection crosses is routed around and marked', () => {
   assert.ok(Math.abs(minor[0].at.x - 15) < 1.5, `mark at the gap, x=${minor[0].at.x}`);
   assert.ok(minor[0].area < 1.6 * 1.6, `area ${minor[0].area} is under h²`);
   const near = an.returnPath.traces.flatMap((t) => t.pts).filter((p) => Math.abs(p.x - 15) < 0.3);
-  assert.ok(near.length && near.some((p) => Math.abs(p.y - 10) > 0.3), 'the return goes around the cut in the projection');
+  // Off the centreline by well over a raster cell (3 mil). The drawn line clips the hole's corners
+  // (the raster keeps cells the hole only partly covers), so it is not the hole's full 0.5 mm.
+  assert.ok(near.length && near.some((p) => Math.abs(p.y - 10) > 0.2), 'the return goes around the cut in the projection');
   assert.ok(an.findings.some((f) => f.kind === 'minor-cut' || f.kind === 'return-detour'), 'a cut the projection hits is a finding');
 });
 
