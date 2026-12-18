@@ -1,12 +1,13 @@
 // One return for a signal net: the path of least loop area through the ground copper.
 //
 // Cost per millimetre is eps + d/h, where d is the distance to the signal and h the nearest
-// dielectric height, so walking the trace (d = 0) is almost free and any shortcut pays the area
-// it encloses. Any GND plane is valid; when several cover the trace the closest in z is used
-// (Bottom → Inner2 over Inner1). A via is an edge only where that via actually touches ground
-// copper on both layers. Where the forward trace's centreline lies on reference copper the return
-// is that centreline. The search runs only where the centreline itself is off the copper, and
-// only that is a detour.
+// dielectric height, so walking the trace (d = 0) is almost free and any shortcut pays the area it
+// encloses. A step's distance across the trace counts at half weight (stepCostOn), so a spur out to
+// a via and back is paid once. Any GND plane is valid; when several cover the trace the closest in
+// z is used (Bottom → Inner2 over Inner1). A via is an edge only where that via actually touches
+// ground copper on both layers. Where the forward trace's centreline lies on reference copper the
+// return is that centreline. The search runs only where the centreline itself is off the copper,
+// and only that is a detour.
 import { buildChains } from './analyze.js';
 import type { Steps } from './budget.js';
 import { isGroundNet, returnPads } from './dc/rails.js';
@@ -829,6 +830,130 @@ function orderTrace(tracks: Track[], from: Pt, to: Pt): Pt[] {
   return pts;
 }
 
+/** One stretch of the trace the search is costed against: see `stretch` in solveReturnCost. */
+interface Stretch {
+  sa: Pt;
+  sb: Pt;
+  h: number;
+  /** Per ground layer, its height above or below this stretch's signal layer (0 on that layer). */
+  dzl: number[];
+  /** Height of the nearest plane: the ideal return. */
+  base: number;
+}
+
+/** Area per millimetre along the trace, over h, of a return on layer li at distance d from the stretch. */
+function areaRate(sg: Stretch, li: number, d: number): number {
+  const dz = sg.dzl[li];
+  // On the nearest plane keep the linear d/h (it follows the trace tightly); elsewhere the
+  // extra separation over that ideal.
+  return dz <= sg.base + 1e-9 && dz > 0 ? d / sg.h : Math.max(d / sg.h, (Math.hypot(d, dz) - sg.base) / sg.h);
+}
+
+/**
+ * The share of a step from a to b that sweeps loop area against a stretch: the part of the step
+ * along the trace. Beside the stretch the loop grows by d per millimetre the return moves along
+ * it, and not at all while it moves straight away from the trace or back. Past an end it grows
+ * as a sector round that end, by d/2 per millimetre moved round it.
+ */
+export function sweptShare(sg: { sa: Pt; sb: Pt }, a: Pt, b: Pt): number {
+  const sx = b.x - a.x;
+  const sy = b.y - a.y;
+  const len = Math.hypot(sx, sy);
+  if (len < 1e-12) return 0;
+  const ux = sg.sb.x - sg.sa.x;
+  const uy = sg.sb.y - sg.sa.y;
+  const ul = Math.hypot(ux, uy);
+  const m = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+  const t = ul > 1e-12 ? ((m.x - sg.sa.x) * ux + (m.y - sg.sa.y) * uy) / (ul * ul) : -1;
+  if (t >= 0 && t <= 1) return Math.abs(sx * ux + sy * uy) / (len * ul);
+  const foot = t < 0 || ul <= 1e-12 ? sg.sa : sg.sb;
+  const rx = m.x - foot.x;
+  const ry = m.y - foot.y;
+  const rl = Math.hypot(rx, ry);
+  if (rl < 1e-12) return ul > 1e-12 ? Math.abs(sx * ux + sy * uy) / (len * ul) : 0;
+  return (0.5 * Math.abs(rx * sy - ry * sx)) / (rl * len);
+}
+
+/** Weight of a step's movement straight toward or away from the trace, against movement along it. */
+const ACROSS_WEIGHT = 0.5;
+
+/**
+ * Loop area, over h, that one step of the search from a to b adds on layer li: the area rate at its
+ * ends against the nearest stretch, times hypot(along, ACROSS_WEIGHT × across), where along is the
+ * part of the step along the stretch and across its change of distance from it. Costed by its whole
+ * length, a spur out to a ground via and back on the other plane paid its distance from the trace
+ * twice, d²/2 going out and again coming back, though the two legs lie over each other and the loop
+ * between them is the via's own cost (its distance times the plane spacing): about twice its area.
+ * At half weight across, the spur pays d²/2 once. Movement across still counts, so a long thin
+ * walk round a slot, which encloses little area but is a long loop, is still priced, the search
+ * does not fan out across the board, and a diagonal still beats a staircase of the same cells.
+ */
+function stepCostOn(segs: Stretch[]) {
+  const n = segs.length;
+  // Unit direction of each stretch (zero for a point).
+  const tx = new Float64Array(n);
+  const ty = new Float64Array(n);
+  for (let k = 0; k < n; k++) {
+    const ul = dist(segs[k].sa, segs[k].sb);
+    if (ul > 1e-12) {
+      tx[k] = (segs[k].sb.x - segs[k].sa.x) / ul;
+      ty[k] = (segs[k].sb.y - segs[k].sa.y) / ul;
+    }
+  }
+  const dA = new Float64Array(n);
+  let from: Pt = { x: NaN, y: NaN };
+  return {
+    /** The cell the next steps leave from: its distance from each stretch, worked out once. */
+    from(a: Pt): void {
+      from = a;
+      for (let k = 0; k < n; k++) dA[k] = distPointSeg(a, segs[k].sa, segs[k].sb);
+    },
+    /** Area over h that the step from `from` to b, len long, adds on layer li. */
+    step(li: number, b: Pt, len: number): number {
+      let ca = Infinity;
+      let cb = Infinity;
+      let near = 0;
+      let nearSum = Infinity;
+      let db = 0;
+      for (let k = 0; k < n; k++) {
+        const sg = segs[k];
+        const pb = distPointSeg(b, sg.sa, sg.sb);
+        const ra = areaRate(sg, li, dA[k]);
+        const rb = areaRate(sg, li, pb);
+        if (ra < ca) ca = ra;
+        if (rb < cb) cb = rb;
+        // The stretch the step is nearest to sets which way is along the trace.
+        if (ra + rb < nearSum) {
+          nearSum = ra + rb;
+          near = k;
+          db = pb;
+        }
+      }
+      const rate = (ca + cb) / 2;
+      if (rate === 0) return 0;
+      const sx = b.x - from.x;
+      const sy = b.y - from.y;
+      const sg = segs[near];
+      const mx = (from.x + b.x) / 2 - sg.sa.x;
+      const my = (from.y + b.y) / 2 - sg.sa.y;
+      const ux = sg.sb.x - sg.sa.x;
+      const uy = sg.sb.y - sg.sa.y;
+      const t = mx * ux + my * uy;
+      // Beside the stretch the swept share is the step's part along it; past an end, half its
+      // movement round that end (as sweptShare, inlined: this runs for every step of the search).
+      let along: number;
+      if ((tx[near] || ty[near]) && t >= 0 && t <= ux * ux + uy * uy) along = Math.abs(sx * tx[near] + sy * ty[near]);
+      else {
+        const rx = t > 0 ? mx - ux : mx;
+        const ry = t > 0 ? my - uy : my;
+        const rl = Math.hypot(rx, ry);
+        along = rl < 1e-12 ? Math.abs(sx * tx[near] + sy * ty[near]) : (0.5 * Math.abs(rx * sy - ry * sx)) / rl;
+      }
+      return rate * Math.min(len, Math.hypot(along, ACROSS_WEIGHT * Math.abs(db - dA[near])));
+    },
+  };
+}
+
 /**
  * Least-loop-area return of `signal` through the ground copper, from the driver's ground pad to
  * the receiver end of the trace. Null when the ground copper does not join the two.
@@ -1181,7 +1306,7 @@ export function* solveReturnCost(board: Board, signal: string, ref: Map<number, 
   // plane farther from the signal layer than the nearest ground plane encloses (dz - dzMin) more
   // area per millimetre, so it costs that much more. Without this the search swapped planes for
   // free wherever a via sat on the trace (a Bottom trace returning on Top).
-  const stretch = (sa: Pt, sb: Pt) => {
+  const stretch = (sa: Pt, sb: Pt): Stretch => {
     const mid = { x: (sa.x + sb.x) / 2, y: (sa.y + sb.y) / 2 };
     const layer = project(lines, mid)?.line.layer ?? signalLayer;
     const z = board.stackup.copper.find((l) => l.id === layer)?.z ?? sigZ;
@@ -1215,18 +1340,7 @@ export function* solveReturnCost(board: Board, signal: string, ref: Map<number, 
     const segs = wi === 0
       ? [stretch(wp, waypoints[1] ?? wp)]
       : waypoints.slice(Math.min(reached, wi - 1), wi + 1).slice(1).map((p, k) => stretch(waypoints[Math.min(reached, wi - 1) + k], p));
-    const costAt = (li: number, p: Pt) => {
-      let best = Infinity;
-      for (const sg of segs) {
-        const d = distPointSeg(p, sg.sa, sg.sb);
-        const dz = sg.dzl[li];
-        // On the nearest plane keep the linear d/h (it follows the trace tightly); elsewhere the
-        // extra separation over that ideal.
-        const c = dz <= sg.base + 1e-9 && dz > 0 ? d / sg.h : Math.max(d / sg.h, (Math.hypot(d, dz) - sg.base) / sg.h);
-        if (c < best) best = c;
-      }
-      return best;
-    };
+    const costAt = stepCostOn(segs);
     // On copper, the return is the forward projection on the closest GND plane that covers it
     // (any plane is valid; nearer in z wins, so Bottom → Inner2 over Inner1). A gap falls through
     // to the search, whose cost also prefers the closer plane.
@@ -1357,17 +1471,7 @@ export function* solveReturnCost(board: Board, signal: string, ref: Map<number, 
     const plain = goalsFor(wp, reach, wi === 0 ? undefined : goalLayer, onLayers);
     const wide = legs.length ? reachable(goalsFor(wp, reach, goalLayer, onLayers, true)) : null;
     if (!plain) continue;
-    const costOn = (segs: ReturnType<typeof stretch>[]) => (li: number, p: Pt) => {
-      let best = Infinity;
-      for (const sg of segs) {
-        const d = distPointSeg(p, sg.sa, sg.sb);
-        const dz = sg.dzl[li];
-        const c = dz <= sg.base + 1e-9 && dz > 0 ? d / sg.h : Math.max(d / sg.h, (Math.hypot(d, dz) - sg.base) / sg.h);
-        if (c < best) best = c;
-      }
-      return best;
-    };
-    const legCost = legs.map((l) => costOn(l.segs));
+    const legCost = legs.map((l) => stepCostOn(l.segs));
     let hit = -1;
     // Phase-k nodes are offset by k * M. With no way on through every leg, fewer are tried, down to
     // a plain search.
@@ -1423,6 +1527,7 @@ export function* solveReturnCost(board: Board, signal: string, ref: Map<number, 
       const y = Math.floor(c / g.nx);
       const copper = layers[li].copper;
       const cost = ph ? legCost[ph - 1] : costAt;
+      cost.from(cellCentre(g, x, y));
       for (const [dx, dy] of steps) {
         const qx = x + dx;
         const qy = y + dy;
@@ -1431,7 +1536,7 @@ export function* solveReturnCost(board: Board, signal: string, ref: Map<number, 
         if (!copper[nc]) continue;
         if (dx && dy && (!copper[y * g.nx + qx] || !copper[qy * g.nx + x])) continue;
         const step = Math.hypot(dx, dy) * cell;
-        relax(id, node(li, nc) + ph * M, gScore[id] + step * (eps + (cost(li, cellCentre(g, x, y)) + cost(li, cellCentre(g, qx, qy))) / 2));
+        relax(id, node(li, nc) + ph * M, gScore[id] + step * eps + cost.step(li, cellCentre(g, qx, qy), step));
       }
       for (const e of viaAt.get(base) ?? []) relax(id, e.to + ph * M, gScore[id] + e.cost);
     }

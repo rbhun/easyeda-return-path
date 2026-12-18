@@ -25,4 +25,5 @@ EasyEDA Pro extension that draws the high-frequency return-current path of a net
 
 ## Open issues
 
-- The return solver charges a short spur detour to a via about twice its real area. A deeper look-ahead exposes it more often (seen while adding the three-leg look-ahead in 0.1.135).
+- The spur-cost fix (0.1.139: a spur to a via is paid once, on the way out) has not been run on PCB1. Run the real-board tests locally and record which scores moved.
+- The scorer can rate a return that rides the farther plane to a ground via close to the trace above a smaller loop through a via 2 mm off the trace (synthetic board in `packages/core/test/spur-cost.test.ts`: 100 against 91).
