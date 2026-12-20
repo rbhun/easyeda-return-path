@@ -2,6 +2,13 @@
 
 Every change raises the patch number (`0.1.x`) and adds an entry here, newest first. The major and minor numbers change only when the owner declares a milestone; that entry's heading then ends with `- Milestone: <name>`. One version covers the whole repository: `packages/extension/extension.json` and every workspace `package.json` carry it, and the `.eext` file name includes it. `npm run check:version` checks this, and CI checks on pull requests that only the patch number went up (unless a milestone is declared).
 
+## [0.2.0] - 2026-12-20 - Milestone: marketplace release
+
+The version for the EasyEDA extension marketplace (jlcext.com). Its review turned down 0.1.136 with "Please update the README to include a demonstration image or GIF of the features"; the README now has two (added in 0.1.146).
+
+- **Demo recordings:** `demo-hf.gif` and `demo-dc.gif` ship in the `.eext` under `images/` and the README links them by that path, as the marketplace's own extensions do; the marketplace copies them to its image server for the store page.
+- No change to results.
+
 ## [0.1.148] - 2026-12-20
 
 A trace over a ground plane cut by other traces could lose points for "crosses between unconnected GND islands; no in-plane return path, and no GND vias nearby join them through another layer" where ground vias did join them and the return was drawn through them. The gap check looked for a way across through one layer only, the trace's own, and judged each cut on its own: where the trace crosses two cuts with a narrow strip of ground between them that leads nowhere nearby, each cut looked isolated and was reported, and charged, twice.
