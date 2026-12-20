@@ -6,6 +6,18 @@ Every signal needs a way back to its source. At high frequency the return curren
 
 It works on the open PCB in EasyEDA Pro and never changes your design: everything it draws is a temporary overlay.
 
+## Demo
+
+**HF check of a signal.** An I²C clock on a 12-display rack board: pick the trace, confirm the driver, and read the score with the cause of every lost point.
+
+![HF check of an I²C clock on a dense two-layer board, with the score, the findings and the return current drawn on the board](images/demo-hf.gif)
+
+**DC check of a power rail.** The 3V3 rail of the same board: confirm the rail, the regulator and the 17 loads, enter their currents, and read the rail score, the voltage drop to every load and the tracks too narrow for their current.
+
+![DC check of the 3V3 rail: the wizard steps, the rail score with the voltage drop to every load, the narrow-track warnings and the current drawn on the board](images/demo-dc.gif)
+
+The recordings were made in EasyEDA Pro 4.1.128, which draws the overlay in white whatever colours are set in the panel.
+
 ## Features
 
 - **HF check** for signal nets: draws the return current path through the ground copper, scores the net out of 100, and lists what enlarges its loop (detours round cuts and gaps, layer changes far from a ground via, missing reference copper, no ground path at all, how the loop closes at each end).

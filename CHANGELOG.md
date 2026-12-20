@@ -2,6 +2,10 @@
 
 Every change raises the patch number (`0.1.x`) and adds an entry here, newest first. The major and minor numbers change only when the owner declares a milestone; that entry's heading then ends with `- Milestone: <name>`. One version covers the whole repository: `packages/extension/extension.json` and every workspace `package.json` carry it, and the `.eext` file name includes it. `npm run check:version` checks this, and CI checks on pull requests that only the patch number went up (unless a milestone is declared).
 
+## [0.1.146] - 2026-12-20
+
+The marketplace turned the extension down because its README had no picture of what it does. The README now opens with a Demo section: two recordings on a real 12-display board, an HF check of an I²C clock and a DC check of its 3V3 rail (made with 0.1.145, so the track currents are the corrected ones). No change to results.
+
 ## [0.1.145] - 2026-12-20
 
 The DC check got voltage drop and track current wrong on tracks thin compared with its grid. Such a track was drawn on the grid as a staircase of partly filled cells, with the cells beside it as side paths, so its resistance depended on its angle and the cell size: a 0.25 mm track at 45° showed up to 3.4 times its true drop, and its current came out between 0.55 and 1.18 times the real one. The current was then read from the cell's fill rather than the track's width, and where the flow turned a corner in a cell its full magnitude counted, so a track could be reported carrying more than the whole rail (2.05 A per amp of load on one public board; 3.05 A on a 1.7 A rail in the editor).
