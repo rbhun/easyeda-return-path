@@ -25,5 +25,4 @@ EasyEDA Pro extension that draws the high-frequency return-current path of a net
 
 ## Open issues
 
-- The spur-cost fix (0.1.140: movement across the trace counts at half weight, so a spur to a via is paid once) has not been run on PCB1. Run the real-board tests locally and record which scores moved.
 - The scorer can rate a return that rides the farther plane to a ground via close to the trace above a smaller loop through a via 2 mm off the trace (synthetic board in `packages/core/test/spur-cost.test.ts`: 100 against 91).

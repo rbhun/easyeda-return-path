@@ -714,6 +714,24 @@ function viaRoute(ctx: Context, net: string, refLayer: number, otherLayer: numbe
   return best;
 }
 
+/**
+ * The best via route across a gap through the net's copper on any layer but the reference and those in
+ * `skip`, with the height of that layer above or below the trace. Null when no layer joins the two sides.
+ */
+function otherLayerRoute(ctx: Context, chain: Chain, ref: Reference, net: string, a: Pt, b: Pt, cost: RouteCost, skip: (number | undefined)[]): { route: ViaRoute; layer: number } | null {
+  const copper = ctx.board.stackup.copper;
+  const zOf = (id: number) => copper.find((l) => l.id === id)?.z;
+  const zTrace = zOf(chain.layer);
+  let best: { route: ViaRoute; layer: number } | null = null;
+  for (const l of copper) {
+    if (l.id === ref.layer || skip.includes(l.id) || !ctx.refCopper.get(l.id)?.byNet.get(net)) continue;
+    const hOther = zTrace === undefined ? cost.hOther : Math.abs(l.z - zTrace);
+    const route = viaRoute(ctx, net, ref.layer, l.id, a, b, { ...cost, hOther }, best?.route.inductance ?? Infinity);
+    if (route) best = { route, layer: l.id };
+  }
+  return best;
+}
+
 /** How far from a gap end a via is looked for to take the return through the other layer, mm. */
 const VIA_ROUTE_REACH = 6;
 /** Holes a drawn return goes around, however small (mm²): a line across an antipad would pass through a via. */
@@ -848,8 +866,10 @@ function* analyzeChain(ctx: Context, chain: Chain, ownVias: Via[], findings: Fin
   // Gaps whose detour adds next to nothing: not reported, but their segments get no coverage warning either.
   const minorGaps: Gap[] = [];
   const where = ref.coplanar ? `${layerName(chain.layer)} (coplanar return)` : `${layerName(chain.layer)} over ${layerName(ref.layer)}`;
+  /** Gaps already reported as part of one crossing with an earlier gap. */
+  const joined = new Set<number>();
   for (const [i, r] of runs.entries()) {
-    if (r.net !== null) continue;
+    if (r.net !== null || joined.has(i)) continue;
     yield { phase: 'gaps', fraction: i / runs.length };
     const before = runs[i - 1]?.net ?? null;
     const after = runs[i + 1]?.net ?? null;
@@ -934,6 +954,53 @@ function* analyzeChain(ctx: Context, chain: Chain, ownVias: Via[], findings: Fin
           at: mid,
         });
       } else {
+        // Neither round the gap nor through the layer above tried first: the islands can still be joined
+        // through vias to the net's copper on any other layer, as the return solver finds.
+        let alt = otherLayerRoute(ctx, chain, ref, before!, pa, pb, cost, [other]);
+        // The copper after the gap may be a strip that leads nowhere near (between two cuts): the return
+        // then crosses this gap and the next together. Try the following gaps on the same net as one crossing.
+        let last = i;
+        for (let k = i + 2; !alt && k < runs.length && runs[k].net === null && runs[k + 1]?.net === before && k <= i + 6; k += 2) {
+          const far = line.at(runs[k].s1 + Math.min(0.1, (runs[k + 1].s1 - runs[k + 1].s0) / 2));
+          const inPlane = geodesic(lc.byNet.get(before!)!, pa, far, { minHoleArea: opts.minHoleArea, window: 5, maxNodes: opts.maxDetourNodes });
+          if (inPlane) {
+            // Round both cuts in the plane: one detour across them.
+            const direct = line.slice(r.s0 - eps, runs[k].s1 + eps);
+            const loopArea = enclosedArea([...direct, ...[...inPlane.path].reverse()]);
+            const extra = Math.max(0, inPlane.length - (runs[k].s1 - r.s0 + 2 * eps));
+            for (let m = i + 2; m <= k; m += 2) joined.add(m);
+            gap.s1 = runs[k].s1;
+            gap.detour = { ...inPlane, directLength: runs[k].s1 - r.s0 + 2 * eps, extraLength: extra, loopArea, loop: [...direct, ...[...inPlane.path].reverse()] };
+            findings.push({
+              severity: extra < opts.slotDetour.warn ? 'warn' : 'error',
+              kind: 'slot-crossing',
+              message: `${where}: crosses ${(k - i) / 2 + 1} cuts over ${(runs[k].s1 - r.s0).toFixed(2)} mm in ${before}; return detours +${extra.toFixed(1)} mm, adds ${loopArea.toFixed(1)} mm² loop area`,
+              at: mid,
+            });
+            gaps.push(gap);
+            break;
+          }
+          const through = other === undefined ? null : viaRoute(ctx, before!, ref.layer, other, pa, far, cost, Infinity);
+          alt = through ? { route: through, layer: other! } : otherLayerRoute(ctx, chain, ref, before!, pa, far, cost, [other]);
+          if (alt) last = k;
+        }
+        if (gaps.includes(gap)) continue;
+        if (alt) {
+          for (let k = i + 2; k <= last; k += 2) joined.add(k);
+          const span = runs[last].s1 - r.s0;
+          gap.viaRoute = alt.route;
+          const extra = Math.max(0, alt.route.length - (span + 2 * eps));
+          const at = (p: Pt) => `(${p.x.toFixed(1)}, ${p.y.toFixed(1)})`;
+          if (last > i) gap.s1 = runs[last].s1;
+          findings.push({
+            severity: extra < opts.slotDetour.warn ? 'warn' : 'error',
+            kind: 'slot-crossing',
+            message: `${where}: crosses ${last > i ? `${(last - i) / 2 + 1} cuts over ${span.toFixed(2)} mm` : `a ${span.toFixed(2)} mm gap`} between ${before} islands; the return goes through the ${before} vias at ${at(alt.route.vias[0])} and ${at(alt.route.vias[1])} and the ${before} copper on ${layerName(alt.layer)}, +${extra.toFixed(1)} mm, ${nH(alt.route.inductance)}`,
+            at: mid,
+          });
+          gaps.push(gap);
+          continue;
+        }
         gap.bridge = nearestBridge(board, mid, before!, before!, opts);
         findings.push({ severity: 'error', kind: 'isolated-copper', message: `${where}: crosses between unconnected ${before} islands; no in-plane return path, and no ${before} vias nearby join them through another layer`, at: mid });
       }

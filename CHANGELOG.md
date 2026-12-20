@@ -2,6 +2,16 @@
 
 Every change raises the patch number (`0.1.x`) and adds an entry here, newest first. The major and minor numbers change only when the owner declares a milestone; that entry's heading then ends with `- Milestone: <name>`. One version covers the whole repository: `packages/extension/extension.json` and every workspace `package.json` carry it, and the `.eext` file name includes it. `npm run check:version` checks this, and CI checks on pull requests that only the patch number went up (unless a milestone is declared).
 
+## [0.1.148] - 2026-12-20
+
+A trace over a ground plane cut by other traces could lose points for "crosses between unconnected GND islands; no in-plane return path, and no GND vias nearby join them through another layer" where ground vias did join them and the return was drawn through them. The gap check looked for a way across through one layer only, the trace's own, and judged each cut on its own: where the trace crosses two cuts with a narrow strip of ground between them that leads nowhere nearby, each cut looked isolated and was reported, and charged, twice.
+
+- **Every layer:** before calling a cut isolated, the way through ground vias is tried on every layer that has ground copper.
+- **Cuts in a row:** when a cut cannot be crossed on its own, it is tried together with the next cuts on the same net, as one crossing.
+- **Scores on the 4-layer reference board:** five nets rise and none fall: RAD_CTS 26 to 36, RESET 63 to 74, RAD_PCM_OUT 28 to 39, LED 35 to 55, RAD_SYNC 31 to 57. The mean goes from 81.5 to 82.5. What these nets still lose is their real detours.
+- **Reference-board floors:** the owner kept 0.1.139's scoring of every finding, so the floors in `real-board.test.ts` are now each net's score at this version less 2. Three were below their old floors since 0.1.139, hidden because the test stops at its first failure: SWCLK 67 (was ≥ 85; a 3.8 mm² detour and two walks to return vias enclosing 9h² or more), INT 83 (≥ 85; two such walks), RAD_IRQ 19 (≥ 22). The check that RAD_PCM_OUT and RAD_SYNC score within 15 points of each other is dropped: it rested on their shared false island findings, and their own detours differ.
+- Tests: `packages/core/test/island-other-layer.test.ts` (islands joined through a third layer, still isolated without vias or without ground there, a strip between two cuts).
+
 ## [0.1.147] - 2026-12-20
 
 The guides were brought up to date with the features of 0.1.124 to 0.1.145 and the public-board check:

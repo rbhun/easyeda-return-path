@@ -67,39 +67,44 @@ test('real board: at least 30 HF nets, each return unbroken, changing layer only
 
 test('real board: nets the solver once drew or scored wrongly', { skip }, () => {
   const board = loadBoard(file);
+  // Floors are each net's score at 0.1.148 less 2, where every finding is scored (0.1.139). Lower
+  // one only when the new score is checked by eye and the loss is real.
   const floor: Record<string, number> = {
     // Stays on Inner2 under its Inner trace instead of jumping to Top; only the via hops cost.
-    SWDIO: 80,
+    SWDIO: 81,
     // Two return vias about 3 mm from its signal vias, a small detour round RAD_CTS, and at BOOT's
     // via a 22 mm² detour round a 3V3 cut on the way to the GND via 3.2 mm off (it was hidden as
     // part of the hop until 0.1.127). A GND via beside that signal via takes it back to 70.
-    SWO: 30,
+    SWO: 61,
     // C53 sits next to the codec's supply pin: no decap-distance deduction.
-    MCLK: 95,
+    MCLK: 98,
     // Unbroken now; the closure via the drawn return really starts from is 6.7 mm from U12's pin.
-    DIN: 80,
+    DIN: 81,
     // The Bottom pour is cut under half its Inner2 stretch, so the return there is on Inner1,
     // 1 mm away: real loop area. (A return via 12 mm on used to excuse it as a via lead.)
-    RAD_PCM_OUT: 30,
-    RAD_PCM_IN: 85,
-    RAD_TX: 95,
+    RAD_PCM_OUT: 37,
+    RAD_PCM_IN: 89,
+    RAD_TX: 98,
     // Its Bottom trace crosses Inner2 cut by four other traces. Choosing each leg with the next in
     // view, the return stays on Inner1 past R9's via to the GND via at R11 and runs coplanar from
     // there, instead of dropping to the Bottom pour round the RAD_PCM_OUT cut (4.3 mm², score 59).
-    INT: 85,
+    // Its two walks to return vias of 3.5 mm enclose 9h² or more and cost since 0.1.139 (83).
+    INT: 81,
     // Bottom diagonals over Inner2 cut by other traces: with the next leg in view the return stays
     // on Inner1 under the diagonal and drops to Inner2 through one via, instead of zig-zagging on
     // Inner2 to the C90/R43 vias and back (they scored 8, 21 and 17).
-    RAD_IRQ: 22,
+    RAD_IRQ: 17,
     // Its Bottom stretch ends at a signal via into a Top stretch, with the only GND vias either
     // side: one leg of look-ahead kept the return on the Bottom pour under the Top stretch (56).
-    SWCLK: 85,
-    RAD_SDA: 33,
-    RAD_SCL: 30,
+    // Since 0.1.139 it also pays for a 3.8 mm² detour round RAD_CTS and two walks to return vias
+    // that enclose 9h² or more (67).
+    SWCLK: 65,
+    RAD_SDA: 38,
+    RAD_SCL: 32,
     // Inner2 under its Bottom stretch is cut by the RAD_PCM_OUT/RAD_SYNC traces: the return
     // runs coplanar in the Bottom pour beside it, round two vias (6.1 mm² near C76), and walks
     // round R34's via on Inner2 to the GND via by C122 (5.8 mm²).
-    TIMER: 30,
+    TIMER: 35,
   };
   for (const [net, min] of Object.entries(floor)) {
     if (!board.nets.includes(net)) continue;
@@ -128,9 +133,9 @@ test('real board: nets with real problems are not let off', { skip }, () => {
     scores[net] = solve(board, net).check.score;
     assert.ok(scores[net] <= max, `${net} ${scores[net]} > ${max}`);
   }
-  // Same copper, same score: they once scored 37 and 91.
-  if (scores.RAD_PCM_OUT !== undefined && scores.RAD_SYNC !== undefined)
-    assert.ok(Math.abs(scores.RAD_PCM_OUT - scores.RAD_SYNC) <= 15, `RAD_PCM_OUT ${scores.RAD_PCM_OUT} vs RAD_SYNC ${scores.RAD_SYNC}`);
+  // They once scored 37 and 91 on the same cut planes. Both now lose points for it (the ceilings
+  // above); since 0.1.148 they no longer share false island findings, and their own detours differ
+  // (11 mm² round LED, 3.2 mm² round RAD_RTS), so their scores need not match.
 });
 
 test('real board: the fix a deduction names is worth what it says', { skip }, () => {
