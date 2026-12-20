@@ -569,11 +569,15 @@ function measure(board: Board, net: string, chains: ChainResult[], traces: Retur
   let i = 0;
   if (pin && samples.length) {
     let best = Infinity;
-    for (let k = 0; k < samples.length; k++) best = Math.min(best, dist(samples[k], pin));
+    // On the first walk only: where the trace forks at the driver, a later branch passes the pin too,
+    // and taking that pass skipped the whole first branch.
+    const first = samples.findIndex((p) => p.walk !== samples[0].walk);
+    const end = first < 0 ? samples.length : first;
+    for (let k = 0; k < end; k++) best = Math.min(best, dist(samples[k], pin));
     // The lead starts on the driver's ground pin, often right beside the signal pin, then goes out
     // to the ground via and comes back under the pin on the plane. The last pass by the pin is
     // where the lead ends; the first one counted the whole lead as a detour.
-    for (let k = samples.length - 1; k >= 0; k--) {
+    for (let k = end - 1; k >= 0; k--) {
       if (dist(samples[k], pin) <= best + 0.3) {
         i = k;
         break;
@@ -591,6 +595,7 @@ function measure(board: Board, net: string, chains: ChainResult[], traces: Retur
     let best = Infinity;
     let at = -1;
     for (let k = 0; k < samples.length; k++) {
+      if (samples[k].walk !== samples[0].walk) break;
       const d = dist(samples[k], closureAt);
       if (d < best - 1e-9) {
         best = d;
@@ -603,7 +608,10 @@ function measure(board: Board, net: string, chains: ChainResult[], traces: Retur
     // Lateral distance: a return that is under the trace on a farther plane has joined it, and
     // the extra height from there on is a deviation, not part of the lead. Within h counts as
     // under it: the raster puts a return that follows the trace up to a cell to one side.
-    while (i < samples.length && samples[i].walk === w && samples[i].lat > h) i++;
+    // The lead reaches from the via to the pin. A return that goes on past that without joining the
+    // trace is going round a gap, and that loop is charged.
+    const reach = pin ? Math.max(dist(closureAt, pin) + 1, 3, 10 * h) : Infinity;
+    while (i < samples.length && samples[i].walk === w && samples[i].lat > h && dist(samples[i], closureAt) <= reach) i++;
   }
   const emit = (i: number, j: number, lead: boolean) => {
     const slice = samples.slice(i, j);
@@ -651,6 +659,9 @@ function measure(board: Board, net: string, chains: ChainResult[], traces: Retur
     });
   };
   const netPads = board.pads.filter((pd) => sameNet(pd.net, net));
+  // Beside the pad's copper, not its centre: the pour's clearance round a through-hole pin keeps the
+  // return well over 1 mm from the centre of a large one.
+  const atNetPad = (p: Pt) => netPads.some((pd) => dist(pd.at, p) <= 1 || (pd.shape.length > 0 && (pointInPaths(p, pd.shape) || distToPaths(p, pd.shape) <= 1)));
   // The hop of a signal via is the return's layer change nearest to it, one per signal via. A
   // layer change anywhere else (crossing a cut through other vias) is a detour, not a hop: excusing
   // every layer change as some via's hop hid 5 mm dives to far vias.
@@ -708,12 +719,28 @@ function measure(board: Board, net: string, chains: ChainResult[], traces: Retur
         } else emit(i, j, false);
       }
       // A run that lasts to the end of the path, beside a pin of the net, is the lead from the
-      // receiver pin onto the plane (the far-end counterpart of the driver closure), not a
-      // stretch the solver failed to explain. A path that stops short of the trace still is.
+      // receiver pin onto the plane (the far-end counterpart of the driver closure). Like a hop it
+      // is excused only within reach of that end: a return off the trace for longer is loop area
+      // whether or not it comes back before the pin. A path that stops short of the trace is a
+      // stretch the solver failed to explain.
       // (j is past the end of this walk here: each branch of the trace is a walk of its own.)
-      else if (!netPads.some((pd) => dist(pd.at, samples[j - 1].foot) <= 1)) {
-        const out = samples.slice(i, j).filter((p) => p.d > h);
-        if (out.length > 1) errors.push({ at: out[Math.floor(out.length / 2)], pts: out.map((p) => ({ x: p.x, y: p.y })) });
+      else {
+        const end = samples[j - 1];
+        const reach = Math.max(3, 10 * h);
+        let k = j - 1;
+        while (k > i && dist(samples[k - 1], end) <= reach) k--;
+        // Only where it runs beside the trace. A return under the trace on a farther plane all the way
+        // to the end has no nearer ground to be compared with, and is left as it was.
+        for (let a = i; a < k; ) {
+          let b = a;
+          while (b < k && samples[b].lat > h) b++;
+          if (b - a > 1) emit(a, b, false);
+          a = Math.max(b, a + 1);
+        }
+        if (!atNetPad(end) && !atNetPad(end.foot)) {
+          const out = samples.slice(i, j).filter((p) => p.d > h);
+          if (out.length > 1) errors.push({ at: out[Math.floor(out.length / 2)], pts: out.map((p) => ({ x: p.x, y: p.y })) });
+        }
       }
       i = Math.max(j, i + 1);
     }

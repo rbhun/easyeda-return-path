@@ -1687,6 +1687,9 @@ export function* solveReturnCost(board: Board, signal: string, ref: Map<number, 
   run = null;
   const first = d.tagged[0];
   const join = di > 0 && first ? onDrawn(first) : undefined;
+  // The junction can lie on a side walk that was dropped from the earlier branch as a dead end. This
+  // branch does use it, so it is drawn from where it leaves the line.
+  if (di > 0 && first && !join) d.tagged.unshift(...sideWalk(raws.slice(0, di), first, onDrawn));
   if (join && first && dist(join, first) > 1e-4) run = { layer: first.layer, detour: first.detour, pts: [join] };
   for (const p of d.tagged) {
     if (!run || run.layer !== p.layer || run.detour !== p.detour) {
@@ -1707,6 +1710,31 @@ export function* solveReturnCost(board: Board, signal: string, ref: Map<number, 
   if (run && run.pts.length > 1) traces.push({ layer: run.layer, signalLayer: layerOf(run.pts[0]), pts: straighten(run.pts, cell * 0.6), ...(run.detour ? { detour: true } : {}) });
   notes.push(...unreachedNote());
   return { traces, marks: drawn.marks, vias: drawn.vias, length, notes, unreached, ...(closurePick.at ? { closureAt: closurePick.at } : {}) };
+}
+
+/** The part of an earlier branch's search path from the line already drawn out to `to`, in path order. */
+function sideWalk(earlier: Raw[][], to: Pt & { layer: number }, onDrawn: (p: Pt & { layer: number }) => Pt | undefined): Tagged[] {
+  let walk: Raw[] = [];
+  let at = -1;
+  let bd = 1;
+  for (const raw of earlier)
+    for (const [k, p] of raw.entries())
+      if (p.layer === to.layer && dist(p, to) < bd) (bd = dist(p, to)), (walk = raw), (at = k);
+  if (at < 0) return [];
+  // Out along the walk that led here, or back along the one that left it: the shorter.
+  const follow = (step: 1 | -1): Tagged[] | null => {
+    const out: Tagged[] = [];
+    for (let k = at; k >= 0 && k < walk.length; k += step) {
+      const p = walk[k];
+      const join = onDrawn(p);
+      out.unshift({ x: p.x, y: p.y, layer: p.layer, detour: false });
+      if (join && dist(join, p) <= 0.5) return [{ ...join, layer: p.layer, detour: false }, ...out];
+    }
+    return null;
+  };
+  const a = follow(-1);
+  const b = follow(1);
+  return (a && b ? (a.length <= b.length ? a : b) : a ?? b) ?? [];
 }
 
 /**
@@ -1880,19 +1908,32 @@ function* post(
       // is not drawn on: it does not rejoin, so it is not a second detour.
       const pts = raw.slice(i, j);
       const on: Pt[] = [];
+      // The centreline stands in for the walk only where the whole of it lies on this sheet, with no
+      // jump from one foot to the next across a gap. Snapping the covered feet and dropping the
+      // rest erased a way round of 40 mm, and the stretch it went round looked clean.
+      let whole = true;
       for (const p of pts) {
         yield* tick.tick();
         const hit = project(lines, p);
         const foot = hit ? hit.line.line.at(hit.s) : null;
         const cover = foot ? coverOf(foot) : null;
-        if (cover) on.push(cover.at);
+        if (!cover) {
+          whole = false;
+          continue;
+        }
+        const last = on[on.length - 1];
+        if (last && dist(last, cover.at) > 2 * cell) {
+          const between = signalArc(lines, last, cover.at);
+          if (!between || !pathOnCopper(sheet, between)) whole = false;
+        }
+        on.push(cover.at);
       }
       let span = 0;
       for (let t = 1; t < on.length; t++) span = Math.max(span, dist(on[0], on[t]));
       // A run that starts or ends at a layer change is the lead from the ground via to the trace.
       // Snapping it onto the trace moved the drawn layer change away from the via.
       const lead = (i > 0 && raw[i - 1].layer !== raw[i].layer) || (j < raw.length && raw[j].layer !== raw[j - 1].layer);
-      if (span > cell && !lead) for (const p of on) emit(p, raw[i].layer);
+      if (span > cell && whole && !lead) for (const p of on) emit(p, raw[i].layer);
       else for (const p of pts) tagged.push({ ...p, detour: false });
     }
     i = j;

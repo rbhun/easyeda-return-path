@@ -2,6 +2,19 @@
 
 Every change raises the patch number (`0.1.x`) and adds an entry here, newest first. The major and minor numbers change only when the owner declares a milestone; that entry's heading then ends with `- Milestone: <name>`. One version covers the whole repository: `packages/extension/extension.json` and every workspace `package.json` carry it, and the `.eext` file name includes it. `npm run check:version` checks this, and CI checks on pull requests that only the patch number went up (unless a milestone is declared).
 
+## [0.1.142] - 2026-12-20
+
+The checks were run on 13 routed public EasyEDA boards (478 high-frequency nets). Nothing crashed, but some nets scored 100 while their return went tens of millimetres round a cut in the ground. The detour was lost in four places:
+
+- **Drawing**: a return that started away from the trace was snapped onto it wherever the trace had ground under it, however far off it really ran, and the rest was dropped. It is now snapped only when the trace is on that ground all the way; otherwise the return is drawn where it runs.
+- **Driver lead**: the way from the driver's ground via to its pin is graded as the closure, not as a detour. On a net that forks at the driver the last branch was taken for that lead, so the whole first branch was skipped; and the lead had no limit, so a return that never joined the trace near the driver was excused all the way. Only the first branch has a lead, and only within reach of its via.
+- **Far end**: a return that left the trace and came back only beside the last pin was taken for the lead into that pin and cost nothing. Beyond 3 mm (or 10 h) of the end it is now charged where it runs beside the trace. A return directly under the trace on a farther plane all the way to the end is left as before.
+- **Branches**: a branch starting on a side walk dropped from the line as a dead end was drawn with a gap before it. It now starts on the line.
+
+The end of a return beside a large through-hole pin is measured to the pad's copper, not its centre, so it is no longer reported as unexplained.
+
+Scores drop where the ground is cut: the means of the public boards fall by 0 to 33 points, most on 2-layer boards and one 4-layer board whose ground plane carries signal traces. Nets over unbroken ground do not change. The 4-layer reference board goes from 87.1 to 87.0 (NRST 95 to 84, SDA and RAD_SDA one point each).
+
 ## [0.1.141] - 2026-12-18
 
 On a large net the analysis held the host for over a second without yielding: `large net: the analysis yields to the host in short slices and finishes` failed on a loaded machine (1241 ms against its 800 ms limit), and in EasyEDA the window would stall for as long. Two stretches had no tick: the return solver's clean-up of its route (609 ms on the 600-segment test net, with nothing else running) and the drawn detour after each slot detour (up to about 300 ms).
