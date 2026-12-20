@@ -293,8 +293,10 @@ export function driverLoop(board: Board, designator: string, net: string, refNet
   // GND, EP, −Vo, or VSS. An enable pin tied to the same net does not take this edge.
   const refPin = nearest(isGroundNet(refNet) ? returnPads(onRef, refNet).pads : onRef, signalPad.at);
   const toGround = isGroundNet(refNet);
-  const partner = (p: Pad) => !!p.net && (toGround ? supplyNet(board, p) : isGroundNet(p.net));
-  const supplyPins = own.filter((p) => p.net && p.net !== net && p.net !== signalPad.net && p.net !== refNet && partner(p));
+  const others = own.filter((p) => p.net && p.net !== net && p.net !== signalPad.net && p.net !== refNet);
+  const onRail = others.filter((p) => (toGround ? supplyNet(p) : isGroundNet(p.net)));
+  // Only a part with no pin plainly on a rail is looked at through a ferrite or inductor.
+  const supplyPins = onRail.length || !toGround ? onRail : others.filter((p) => !isGroundNet(p.net) && reachesRail(board, p.net!));
   // The other edge leaves through the supply pin nearest the signal pin, not the one with the
   // shortest cap somewhere else on the package. Its rail can have several pins (U2 has 3V3 on
   // pins 6 and 30): they are bonded together inside, so the decap counts at whichever of them it
@@ -358,17 +360,16 @@ const ANALOG_RE = /^(?:AVDD|AVCC|VDDA|VCCA|VREF\w*|VA)$|(?:^|_)(?:A|ANA|ANALOG)$
 
 const analogSupply = (p: Pad) => ANALOG_RE.test(p.pinName ?? '') || (!!p.net && ANALOG_RE.test(p.net.replace(/^[/\\]+/, '')));
 
-/**
- * A pin on a supply rail: the net is named like one, or the pin is named like a supply pin, or
- * the net reaches a rail through a ferrite, inductor or resistor ($2N161 = 3V3 through FB3).
- */
-function supplyNet(board: Board, p: Pad): boolean {
+/** A pin on a supply rail: the net is named like one, or the pin is named like a supply pin. */
+function supplyNet(p: Pad): boolean {
   if (!p.net || isGroundNet(p.net)) return false;
-  if (looksLikePowerNet(p.net)) return true;
-  if (SUPPLY_PIN_RE.test((p.pinName ?? '').trim())) return true;
-  return reachesRail(board, p.net);
+  return looksLikePowerNet(p.net) || SUPPLY_PIN_RE.test((p.pinName ?? '').trim());
 }
 
+/** A ferrite or inductor feeds a supply pin. A resistor to a rail is a pull-up far more often: following it called every pulled-up signal a supply. */
+const FEED_DES_RE = /^(?:FB|L)\d/i;
+
+/** The net reaches a rail through a ferrite or inductor ($2N161 = 3V3 through FB3). */
 function reachesRail(board: Board, net: string, depth = 2): boolean {
   const pads = new Map(board.pads.map((q) => [q.id, q]));
   let frontier = [net];
@@ -376,7 +377,7 @@ function reachesRail(board: Board, net: string, depth = 2): boolean {
   for (let d = 0; d < depth && frontier.length; d++) {
     const next: string[] = [];
     for (const c of board.components) {
-      if (!SERIES_DES_RE.test(c.designator) || c.padIds.length !== 2) continue;
+      if (!FEED_DES_RE.test(c.designator) || c.padIds.length !== 2) continue;
       const [a, b] = c.padIds.map((id) => pads.get(id));
       if (!a?.net || !b?.net) continue;
       for (const [x, y] of [[a, b], [b, a]] as const) {

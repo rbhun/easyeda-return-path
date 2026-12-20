@@ -63,3 +63,16 @@ test('a pull-up on an SPI output does not make it open-drain; on an IRQ line it 
   assert.equal(guessDrive(board(parts('ETH_IRQ', 'INT_N'), ['ETH_IRQ', '3V3']), 'ETH_IRQ'), 'open-drain');
   assert.equal(guessDrive(board(parts('WAKE', 'IO7'), ['WAKE', '3V3']), 'WAKE'), 'open-drain');
 });
+
+test('a pulled-up signal beside the output is not its supply pin', () => {
+  // RESET has a pull-up to 3V3 and sits next to MOSI; VDD is further along the package.
+  const b = board([
+    part('U1', { x: 4, y: 10 }, [['1', 'MOSI', 'PA7'], ['2', 'RESET', 'PC4'], ['3', 'GND', 'VSS'], ['9', '3V3', 'VDD']]),
+    part('U5', { x: 30, y: 10 }, [['1', 'MOSI', 'SDI'], ['2', 'GND', 'GND']]),
+    part('R9', { x: 10, y: 14 }, [['1', 'RESET', '1'], ['2', '3V3', '2']]),
+    part('C2', { x: 8, y: 12 }, [['1', '3V3', '1'], ['2', 'GND', '2']]),
+  ], ['MOSI', 'RESET', '3V3']);
+  const loop = driverLoop(b, 'U1', 'MOSI', 'GND');
+  assert.equal(loop?.supplyPin?.net, '3V3', JSON.stringify(loop?.supplyPin));
+  assert.equal(loop?.decap?.component.designator, 'C2');
+});

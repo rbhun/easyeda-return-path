@@ -2,6 +2,13 @@
 
 Every change raises the patch number (`0.1.x`) and adds an entry here, newest first. The major and minor numbers change only when the owner declares a milestone; that entry's heading then ends with `- Milestone: <name>`. One version covers the whole repository: `packages/extension/extension.json` and every workspace `package.json` carry it, and the `.eext` file name includes it. `npm run check:version` checks this, and CI checks on pull requests that only the patch number went up (unless a milestone is declared).
 
+## [0.1.143] - 2026-12-20
+
+Since 0.1.139 a signal with a pull-up resistor could be taken for the driver's supply pin, and the net then lost up to 60 points for "No decap from U12 RAD_RTS to GND". The search for a supply pin behind a ferrite also went through resistors, so any pulled-up signal reached the rail.
+
+- **Supply pin:** only a ferrite or inductor is followed to a rail, and only on a part with no pin plainly on one (by net or pin name).
+- **Scores:** the 4-layer reference board's mean goes from 70.1 to 81.5. It was 87.1 before 0.1.139; the rest of the drop is that version's scoring of every solver finding.
+
 ## [0.1.142] - 2026-12-20
 
 The checks were run on 13 routed public EasyEDA boards (478 high-frequency nets). Nothing crashed, but some nets scored 100 while their return went tens of millimetres round a cut in the ground. The detour was lost in four places:
