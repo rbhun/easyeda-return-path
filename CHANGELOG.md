@@ -2,6 +2,13 @@
 
 Every change raises the patch number (`0.1.x`) and adds an entry here, newest first. The major and minor numbers change only when the owner declares a milestone; that entry's heading then ends with `- Milestone: <name>`. One version covers the whole repository: `packages/extension/extension.json` and every workspace `package.json` carry it, and the `.eext` file name includes it. `npm run check:version` checks this, and CI checks on pull requests that only the patch number went up (unless a milestone is declared).
 
+## [0.1.147] - 2026-12-20
+
+The guides were brought up to date with the features of 0.1.124 to 0.1.145 and the public-board check:
+
+- **User guide:** the DC rail score against each load's tolerance; the board-info fields for driver pin, receivers, edge, drive, the supply pin and decap that close a loop, and a load's tolerance; narrow spots shared with nets checked before; stored results dropped when the board changes; how a track's current and a thin track are modelled in the DC check; and a *Tested on real boards* section.
+- **Repository README:** it still described the planned model and said the geometry was checked on synthetic boards only. It now says what the checks do, points to the user guide for how the solver works, and explains how to run the checks on public boards (the boards themselves are not in the repository: most have no licence).
+
 ## [0.1.146] - 2026-12-20
 
 The marketplace turned the extension down because its README had no picture of what it does. The README now opens with a Demo section: two recordings on a real 12-display board, an HF check of an I²C clock and a DC check of its 3V3 rail (made with 0.1.145, so the track currents are the corrected ones). No change to results.

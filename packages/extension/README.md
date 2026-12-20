@@ -22,9 +22,9 @@ The recordings were made in EasyEDA Pro 4.1.128, which draws the overlay in whit
 
 - **HF check** for signal nets: draws the return current path through the ground copper, scores the net out of 100, and lists what enlarges its loop (detours round cuts and gaps, layer changes far from a ground via, missing reference copper, no ground path at all, how the loop closes at each end).
 - **Try fixes**: for a net below Good, tries a ground via or a ground fill on a copy of the board and shows the score each fix would give.
-- **DC check** for power rails: voltage drop to each load, current paths, the choke, and tracks, pour necks and vias too narrow for their current (IPC-2221).
+- **DC check** for power rails: voltage drop to each load, current paths, the choke, and tracks, pour necks and vias too narrow for their current (IPC-2221), with a rail score against each load's tolerance and a score for how the rail's current returns.
 - **Temporary overlay** on the board, coloured by layer, with each part shown or hidden from the panel. Your design is never changed.
-- **Board info**: remembers or imports (CSV) what each net is, its speed and driver, and each rail's loads.
+- **Board info**: remembers or imports (CSV) what each net is, its speed, driver and receivers, the supply pin and decap that close its loop, and each rail's loads and their tolerance.
 - **Commands for AI agents and other extensions** over EasyEDA's extension message bus.
 
 ## Requirements
@@ -55,7 +55,8 @@ The result shows:
   - the trace changes layer and the nearest ground via is far away, so the return has to walk to it;
   - stretches where there is less reference copper under the trace than it needs;
   - no ground path at all under part of the trace (separate ground islands, or ground that stops short);
-  - how the loop closes at each end (the driver's ground pin, and for push-pull outputs its supply pin and decoupling capacitor).
+  - how the loop closes at each end (the driver's ground pin, and for push-pull outputs its supply pin and decoupling capacitor);
+  - a narrow spot in the ground that the return shares with another net you checked before. It depends on which nets were checked, so the net's score without it is shown too.
 - What the speed means for that trace: how high its spectrum reaches and whether the trace is long enough to behave as a transmission line.
 
 **Try fixes (slower)**: tick this box in the panel and, for a net below Good, the extension tries a fix for each of its largest deductions on a copy of the board (a ground via beside a signal via, or ground copper filled in under the trace, naming up to four tracks to move) and scores the net again. Each fix is listed with the score it would give, for example `Fix: add a GND via at (12.1, -38.4), 1.4 mm from the signal via → 70/100 (+35)`, along with the score with all of them. Your board is not changed. Each fix tried is another full solve, so a check takes two to five times longer.
@@ -68,6 +69,7 @@ For power rails. A short wizard asks which rail and ground to solve, confirms th
 - **Current paths.** One streamline per load showing where that load's current flows, supply and return, coloured by layer, with a circle where it changes layer.
 - **Choke (bottleneck).** The point where the current is most crowded, away from the pads and vias where crowding is expected. It is marked with a red circle. When it is in a pour, the extension measures the width of the neck across the flow and the current through it.
 - **Current against copper width.** Every track, pour neck and via that carries more than 20 mA is checked against IPC-2221 for a 10 °C temperature rise. A track or neck is reported when it is narrower than about 85% of the width IPC-2221 needs for its current. A via is reported when its current is more than 1.25 times what its barrel allows. Each warning gives the width, the current, and the width or current IPC-2221 allows, worst first.
+- **Rail score.** Each load's voltage drop, supply plus ground side, against the tolerance you give it in the board info: up to half is fine, up to all of it a warning, beyond it an error. Every track, neck or via too narrow for its current is a warning. Without a tolerance the drop is reported but not scored.
 - **Return score.** Ground offset between parts that exchange signals, how well each load's switching current can return under its supply route, and how much the rail's ground current disturbs the returns of nets you checked before.
 
 Without load currents, drops and currents are given per amp of total load.
@@ -98,15 +100,21 @@ In the panel you can show or hide each of these and set its colour and line widt
 
 ## Board info (optional)
 
-Some things the board cannot tell: what a net is for, its exact speed, which part drives it, a rail's voltage and load currents. The extension remembers what you enter in the checks for each project. You can also keep this in a CSV file: **Return Path → Save Board Info...** exports it, and **Return Path → Load Board Info...** imports it (it shows the format and offers a template first). The checks then use it without asking.
+Some things the board cannot tell: what a net is for, its exact speed, which part and pin drive it, which parts receive it, whether the driver is push-pull or open-drain and how fast its edges are, which supply pin and decoupling capacitor close its loop, and for a rail its voltage, its loads, their currents and how much drop each tolerates. Anything left empty is guessed from the board, and the result says which values were given and which were guessed. The extension remembers what you enter in the checks for each project. You can also keep this in a CSV file: **Return Path → Save Board Info...** exports it, and **Return Path → Load Board Info...** imports it (it shows the format and offers a template first). The checks then use it without asking.
 
 ## Limits
+
+- Results are kept per board. When the board changes (nets, tracks, vias, pads or pours), stored results of the old version are dropped, and so are results of nets that are no longer on the board.
 
 - Very large nets (more than 4000 track segments) and very large copper areas are refused instead of freezing the editor. A check can be cancelled at any time, and each net has a 60 second budget (120 seconds for a DC solve).
 - Every via is treated as a through-hole via.
 - Pour fills must be up to date (rebuild the pours first). Keepout regions are not read.
 - Pin names (used to find ground and supply pins and to recognise protocols) come from the netlist or the project file. Without them the extension relies on part names, designators and net names, and may ask you to pick the driver.
 - The analysis is a geometric model of where the return current flows, not a field solver. Use it to find and compare layout problems, not to predict emission levels.
+
+## Tested on real boards
+
+Besides its own test boards, the checks are run on public EasyEDA Pro projects found on GitHub, to catch what the test boards do not: 13 routed boards with 478 signal nets, then 82 more with about 2,100 nets checked. Each run looks for checks that crash, freeze or do not finish, and for results that contradict the board, such as a trace that ends on a pad of another net or a net scored Good whose return detours round a cut. What they found is fixed: returns that scored 100 while going tens of millimetres round a cut in the ground (0.1.142), and a way of storing a plane's outline that froze the analysis (0.1.144). Very large boards, such as PC mainboards with about 1,000 signal nets, are refused by the size limits instead of freezing.
 
 ## Problems
 
@@ -139,7 +147,7 @@ Each DC rail is scored the same way: a load whose voltage drop (supply plus grou
 - The **drop** is the voltage at each load's pads relative to the source.
 - The **choke** is the cell with the highest current density, ignoring the crowding next to pads and vias.
 - **Streamlines** are traced from each load solved on its own, so one load's current does not bend another's line.
-- **Widths** use the IPC-2221 chart formula, I = k · ΔT^0.44 · A^0.725, with A the copper cross-section in mil², ΔT = 10 °C, and k = 0.048 on outer layers or 0.024 on inner layers. A track's current is the median along it. A via barrel's cross-section uses an assumed plating thickness of 25 µm.
+- **Widths** use the IPC-2221 chart formula, I = k · ΔT^0.44 · A^0.725, with A the copper cross-section in mil², ΔT = 10 °C, and k = 0.048 on outer layers or 0.024 on inner layers. A track's current is the median, along its middle, of the current density in the track's direction, times its width. A track narrower than eight grid cells is carried by the cells its centreline passes through, weighted so that its resistance is right at any angle. A via barrel's cross-section uses an assumed plating thickness of 25 µm.
 
 ## Commands for AI agents and other extensions
 

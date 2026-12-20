@@ -3,29 +3,15 @@
 An EasyEDA Pro extension that visualizes high-frequency return current paths for
 selected nets and flags return-path problems. EasyEDA has no built-in equivalent.
 
-## Planned model (v1)
+## What it does
 
-- HF return current flows on the nearest reference plane under the trace, with lateral
-  density ∝ 1/(1+(x/h)²), where h is the trace-to-plane dielectric height. About 80 % of
-  the current lies within ±3h.
-- At a split or slot, the return detours around the gap. This is approximated by the
-  shortest path inside the reference copper.
-- At a layer change, the return goes through the nearest stitching via if both reference
-  planes are the same net. If they are different nets, it goes through the nearest
-  decoupling cap that bridges them.
-- Loop closure goes through the driver's local supply pair and decap.
+- **HF check** of signal nets: finds where each net's return current flows through the ground copper (a least-loop-area search on a 3 mil raster of the ground on every layer, changing layer only at ground vias), draws it as a temporary overlay, and scores the net out of 100 from the loop area its detours, layer changes, missing reference copper and loop closure add, weighted by the net's edge speed. For a net below Good it can try a ground via or ground fill on a copy of the board and show what each fix is worth.
+- **DC check** of power rails: solves the rail and its ground as a resistor network on the rasterised copper, with vias joining the layers. It reports the voltage drop to each load, each load's current path, the choke, and tracks, pour necks and vias too narrow for their current (IPC-2221), and scores the rail against each load's tolerance and on how its current returns.
+- **Commands for AI agents** (`mcp.rcp.*`) over EasyEDA's extension message bus, and an **offline CLI** that runs the same core on `.epro` files.
 
-## Pipeline
+The user guide, [packages/extension/README.md](packages/extension/README.md), explains each check, the scores and how the solver works.
 
-1. Build the reference copper per layer: pour fills, with antipads already cut (Clipper2).
-2. Check ±3h coverage for each fast-net segment, and flag a missing reference or a split crossing.
-3. For each split crossing, compute the geodesic detour and the added loop area.
-4. For each signal via, find the nearest return via or bridging decap.
-5. Draw a temporary overlay (indicator markers, not saved in the document): the ±3h band, gaps, detours, via links and loop areas.
-
-Analyses run as time-sliced steps with a time budget, progress, cancel and complexity limits, so the editor never blocks; power, ground and plane nets go to the DC view instead. 2-layer boards are handled: the reference is the opposite outer layer's pour or a coplanar pour on the trace's own layer.
-
-DC mode (first milestone, design decision D7): a wizard guesses the power rails, their grounds, the source (a regulator output, or else a connector or battery on VIN/VBUS/VBAT) and the loads. It then solves the rail and its ground as a resistor network on the rasterised copper of each layer, with vias joining the layers, and draws streamlines and colour-binned current-density contours.
+Analyses run as time-sliced steps with a time budget, progress, cancel and complexity limits, so the editor never blocks.
 
 ## Repository layout
 
@@ -76,13 +62,29 @@ git show "origin/agent-runs:runs/$(git show origin/agent-runs:LATEST).results.js
 git show "origin/agent-runs:runs/$(git show origin/agent-runs:LATEST).log"
 ```
 
+## Checking on public boards
+
+Besides the synthetic boards in the tests and a 4-layer reference board (not in the repository; see [CONTRIBUTING.md](CONTRIBUTING.md)), the checks are run on public EasyEDA Pro projects from GitHub. These catch what test boards miss: so far 13 routed boards (478 signal nets), then 82 more (about 2,100 nets). The boards are not in the repository, because most of them have no licence; keep them in `sample/`, which git ignores.
+
+Run the audit on each board, offline, from `packages/cli`:
+
+```bash
+for f in ../../sample/public/*.epro*; do
+  npx tsx src/audit.ts "$f" --all --no-fixes --no-png --json --out "out/public/$(basename "$f")"
+done
+```
+
+Each board gets an `audit.json` with every HF net's score, terms and findings. Look for:
+
+- **crashes, timeouts and complexity refusals** (an `error` on a net);
+- **results that contradict the board:** a trace that ends on a pad of another net (a reading fault), a return drawn where there is no ground copper, a broken return, or a layer change with no ground via;
+- **Good scores with errors or unexplained stretches**, and large score changes between two versions on the same board: check those nets by eye with `src/cli.ts <board> --net <net> --png`.
+
+Fix what they show in general, as [CONTRIBUTING.md](CONTRIBUTING.md) describes, with a test on a small synthetic board. The runs so far found returns scored 100 while detouring round a cut (0.1.142), parts on the bottom side read mirrored the wrong way and a plane format that froze the analysis (0.1.144). The DC fix for thin tracks (0.1.145) came from a board checked in the editor..
+
 ## Status
 
-Early development. The geometry is validated on synthetic boards only. The first run inside
-EasyEDA Pro froze on a power net; that is fixed (time slicing, limits, power-net check) but not yet
-re-tested in the app. See the extension README for reading its logs in the desktop client.
-
-Prior art: [kistitch](https://github.com/hatlabs/kistitch) (MIT, © 2025 Hat Labs Oy) informed the
+In use in EasyEDA Pro 4.1 on real boards, and checked on public boards as above. Prior art: [kistitch](https://github.com/hatlabs/kistitch) (MIT, © 2025 Hat Labs Oy) informed the
 via-return thresholds; no code is copied.
 
 ## Contributing
