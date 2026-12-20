@@ -401,7 +401,7 @@ function buildPad(r: Rec, xf: Xform, net: string, copperIds: Set<number>, idPref
   if (xf.mirror && (layer === LAYER_TOP || layer === LAYER_BOTTOM)) layer = layer === LAYER_TOP ? LAYER_BOTTOM : LAYER_TOP;
   if (layer === LAYER_MULTI || !copperIds.has(layer)) layer = MULTI_LAYER;
   const local = conv(num(r.centerX), num(r.centerY));
-  const place = (p: Pt): Pt => add(rotate(xf.mirror ? { x: -p.x, y: p.y } : p, xf.angle), xf.at);
+  const place = (p: Pt): Pt => add(rotate(xf.mirror ? { x: p.x, y: -p.y } : p, xf.angle), xf.at);
   const at = place(local);
   const padAngle = num(r.padAngle);
   const shape = Array.isArray(r.defaultPad) ? (r.defaultPad as unknown[]) : ['ROUND', 0, 0];

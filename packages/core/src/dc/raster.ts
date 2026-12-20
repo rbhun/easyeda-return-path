@@ -1,6 +1,6 @@
-// Copper rasterisation for the DC solve. Each cell holds a copper fill weight in [0, 1]: 1 for
-// cells whose centre lies in copper, w/cell for the centreline cells of tracks narrower than a cell
-// (so a thin track keeps its true resistance per length and stays 4-connected).
+// Copper rasterisation for the DC solve. Each cell holds a copper weight: 1 for cells whose centre
+// lies in copper, the covered fraction at the edge of a wide track, and for a thin track's centreline
+// cells the weight that gives the track its true resistance (fillTrack).
 import { distPointSeg } from '../geom.js';
 import { MULTI_LAYER, type Board, type Paths, type Pt } from '../types.js';
 
@@ -76,9 +76,39 @@ export function supercover(g: Grid, a: Pt, b: Pt, visit: (i: number, j: number) 
 }
 
 const SUB = 8;
+/**
+ * A track narrower than this many cells is carried by its centreline cells alone (see fillTrack). A
+ * filled band on the 4-connected grid conducts too little across the diagonal: at 45° its drop is
+ * 25 % high 2 cells wide and still 4 % high 8 cells wide, where the chain stays within 3.5 %.
+ */
+const THIN_CELLS = 8;
 
-/** Track as a round-ended stroke: each cell gets the fraction of its 8×8 sub-samples inside the stroke. */
+/**
+ * Track as copper on the grid.
+ *
+ * A track at least THIN_CELLS cells wide is a round-ended stroke: each cell gets the fraction of its
+ * 8×8 sub-samples inside it.
+ *
+ * A narrower track is the 4-connected chain of cells its centreline passes through, and only that
+ * chain: the partly covered cells beside it would be side paths. The chain is a staircase, about
+ * (|cos θ| + |sin θ|) / cell edges per mm of track, each edge conducting sheet · weight. A weight of
+ * width · (|cos θ| + |sin θ|) / cell gives the track its true resistance at any angle and offset, and
+ * the sheet current density of a chain cell (edge current ÷ (cell · weight)) is then the track's own,
+ * current ÷ width. The weight can exceed 1: it is a conductance, not a fill.
+ */
 export function fillTrack(g: Grid, w: Float32Array, a: Pt, b: Pt, width: number): void {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const len = Math.hypot(dx, dy);
+  if (len > 0 && width < THIN_CELLS * g.cell) {
+    const weight = (width * (Math.abs(dx) + Math.abs(dy))) / len / g.cell;
+    supercover(g, a, b, (i, j) => {
+      const c = j * g.nx + i;
+      // Copper already full here (a pour or pad of the net) is not made more conductive by a track on it.
+      if (w[c] < 1 && w[c] < weight) w[c] = weight;
+    });
+    return;
+  }
   const r = width / 2;
   const i0 = Math.max(0, Math.floor((Math.min(a.x, b.x) - r - g.x0) / g.cell));
   const i1 = Math.min(g.nx - 1, Math.floor((Math.max(a.x, b.x) + r - g.x0) / g.cell));
@@ -97,11 +127,10 @@ export function fillTrack(g: Grid, w: Float32Array, a: Pt, b: Pt, width: number)
       const c = j * g.nx + i;
       if (n && w[c] < n / (SUB * SUB)) w[c] = n / (SUB * SUB);
     }
-  // Keep tracks narrower than a cell 4-connected along their centreline.
-  const thin = Math.min(1, width / g.cell);
+  // A via or dot narrower than a cell still needs its cell.
   supercover(g, a, b, (i, j) => {
     const c = j * g.nx + i;
-    if (!(w[c] > 0)) w[c] = thin;
+    if (!(w[c] > 0)) w[c] = Math.min(1, width / g.cell);
   });
 }
 

@@ -98,3 +98,27 @@ test('rebuilt plane copper still loses a keepout that the fill does not show', (
   assert.equal(pointInPaths(mid(slot.outline), gnd), false);
   assert.equal(pointInPaths({ x: 25, y: -5 }, gnd), true);
 });
+
+test('a plane zone with tenths-of-a-degree arcs is read once round, and the unit holds for the whole record', () => {
+  // Hole edges swept as 1800 were read as five turns each: one board's sheet became 313 045 rings and froze the analysis.
+  const sheet = (angle: number) =>
+    planeBoard([
+      line({ type: 'FILL', id: 'holed' }, {
+        netName: 'GND',
+        layerId: 15,
+        width: 0,
+        fillStyle: 2,
+        path: [
+          [0, 0, 'L', 2000, 0, 2000, -1000, 0, -1000, 0, 0],
+          [500, -500, 'ARC', 1800, 600, -500, 'ARC', 1800, 500, -500],
+          [1000, -500, 'ARC', angle, 1200, -500, 'L', 1000, -500],
+        ],
+      }),
+    ]).pours.find((p) => p.id === 'holed')!.outline;
+  const copper = sheet(225);
+  assert.equal(copper.length, 3, `${copper.length} rings`);
+  assert.equal(pointInPaths({ x: 550 * 0.0254, y: -500 * 0.0254 }, copper), false, 'the round hole is open');
+  // 225 beside 1800 is 22.5°: a flat bulge of 10 mil, not a 225° loop about 240 mil deep.
+  const bulge = bbox([copper.find((r) => r.every((p) => p.x > 990 * 0.0254 && p.x < 1210 * 0.0254))!]);
+  assert.ok(bulge.maxY - bulge.minY < 12 * 0.0254, `${((bulge.maxY - bulge.minY) / 0.0254).toFixed(0)} mil deep`);
+});

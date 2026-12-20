@@ -69,7 +69,7 @@ export function readPlaneRecords(recs: Rec[], planeLayers: Set<number>): PlaneRe
     } else if (r.type === 'FILL') {
       const net = str(r.netName || r.net);
       if (!net) continue;
-      pours.push({ id: r.id, net, layer, name: 'plane', priority: 0, outline: decodeComplex(r.path, conv, MIL) });
+      pours.push({ id: r.id, net, layer, name: 'plane', priority: 0, outline: decodeComplex(inDegrees(r.path)(r.path), conv, MIL) });
     }
   }
   const pouredByZone = new Map<string, Paths[]>();
@@ -87,17 +87,17 @@ export function readPlaneRecords(recs: Rec[], planeLayers: Set<number>): PlaneRe
     const merged = union(...fills);
     p.poured = scalePaths(merged, pouredScale(p.outline.length ? p.outline : merged, merged));
   }
-  // A negative plane's rebuilt copper is a LAYER_FILL, not a POUR/POURED pair. EasyEDA writes
-  // those arc angles in tenths of a degree (900 = 90°); a sweep past a full circle is that unit.
+  // A negative plane's rebuilt copper is a LAYER_FILL, not a POUR/POURED pair.
   const layerFill = new Map<string, { layer: number; net: string; id: string; parts: Paths[] }>();
   for (const r of recs) {
     if (r.type !== 'LAYER_FILL' || !Array.isArray(r.fill)) continue;
+    const degrees = inDegrees((r.fill as Rec[]).map((piece) => piece.path));
     for (const piece of r.fill as Rec[]) {
       const layer = num(piece.layerId);
       if (!planeLayers.has(layer)) continue;
       const net = str(piece.netName || piece.net);
       if (!net || piece.path == null) continue;
-      const copper = decodeComplex(tenthsOfADegree(piece.path), conv, MIL);
+      const copper = decodeComplex(degrees(piece.path), conv, MIL);
       if (!copper.length) continue;
       const key = `${layer}|${net}`;
       const got = layerFill.get(key) ?? { layer, net, id: str(piece.id) || `layer-fill-${layer}-${net}`, parts: [] };
@@ -117,15 +117,17 @@ export function readPlaneRecords(recs: Rec[], planeLayers: Set<number>): PlaneRe
   return { pours, cuts };
 }
 
-/** LAYER_FILL arc angles above a full circle are tenths of a degree, not a multi-turn sweep. */
-function tenthsOfADegree(src: unknown): unknown {
-  if (!Array.isArray(src)) return src;
-  if (Array.isArray(src[0])) return src.map(tenthsOfADegree);
-  const out = src.slice();
-  for (let i = 0; i < out.length; i++) {
-    if ((out[i] === 'ARC' || out[i] === 'CARC') && Math.abs(num(out[i + 1])) > 360) out[i + 1] = num(out[i + 1]) / 10;
-  }
-  return out;
+/**
+ * A plane's stored sheet can give arc angles in tenths of a degree (1800 = 180°). One sweep past a full
+ * circle shows that unit, and then the whole record uses it: 225 beside 1800 is 22.5°.
+ */
+function inDegrees(record: unknown): (path: unknown) => unknown {
+  const sweeps = (src: unknown): number[] =>
+    Array.isArray(src) ? src.flatMap((v, i) => (v === 'ARC' || v === 'CARC' ? [Math.abs(num(src[i + 1]))] : sweeps(v))) : [];
+  if (!sweeps(record).some((a) => a > 360)) return (path) => path;
+  const scale = (src: unknown): unknown =>
+    Array.isArray(src) ? src.map((v, i) => (i > 0 && (src[i - 1] === 'ARC' || src[i - 1] === 'CARC') ? num(v) / 10 : scale(v))) : src;
+  return scale;
 }
 
 export interface PlaneDocument extends PlaneRecords {

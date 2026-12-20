@@ -42,7 +42,11 @@ function perAmp(normalised: boolean): string {
   return normalised ? ' per amp of load current' : '';
 }
 
-/** Current in one track, from the sheet density along its middle. j is A/mm, so I = j · width. */
+/**
+ * Current in one track, from the sheet density along its middle. j is A/mm, so I = j · width. Only the
+ * density along the track counts: where the flow turns a corner in a cell it also crosses the track,
+ * and the full magnitude there read up to √2 times the current.
+ */
 function trackCurrent(g: Grid, field: DcLayerField, track: Track): number | undefined {
   const dx = track.b.x - track.a.x;
   const dy = track.b.y - track.a.y;
@@ -56,7 +60,7 @@ function trackCurrent(g: Grid, field: DcLayerField, track: Track): number | unde
     const [ci, cj] = cellOf(g, { x: track.a.x + dx * t, y: track.a.y + dy * t });
     if (!inGrid(g, ci, cj)) continue;
     const c = cj * g.nx + ci;
-    if (field.weight[c] > 0 && field.j[c] > 0) js.push(field.j[c]);
+    if (field.weight[c] > 0 && field.j[c] > 0) js.push(Math.abs(field.jx[c] * dx + field.jy[c] * dy) / len);
   }
   if (!js.length) return undefined;
   js.sort((a, b) => a - b);

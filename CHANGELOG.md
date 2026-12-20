@@ -2,6 +2,21 @@
 
 Every change raises the patch number (`0.1.x`) and adds an entry here, newest first. The major and minor numbers change only when the owner declares a milestone; that entry's heading then ends with `- Milestone: <name>`. One version covers the whole repository: `packages/extension/extension.json` and every workspace `package.json` carry it, and the `.eext` file name includes it. `npm run check:version` checks this, and CI checks on pull requests that only the patch number went up (unless a milestone is declared).
 
+## [0.1.145] - 2026-12-20
+
+The DC check got voltage drop and track current wrong on tracks thin compared with its grid. Such a track was drawn on the grid as a staircase of partly filled cells, with the cells beside it as side paths, so its resistance depended on its angle and the cell size: a 0.25 mm track at 45° showed up to 3.4 times its true drop, and its current came out between 0.55 and 1.18 times the real one. The current was then read from the cell's fill rather than the track's width, and where the flow turned a corner in a cell its full magnitude counted, so a track could be reported carrying more than the whole rail (2.05 A per amp of load on one public board; 3.05 A on a 1.7 A rail in the editor).
+
+- **Thin tracks:** a track narrower than 8 cells is carried by the cells its centreline passes through, with the weight that gives it its true resistance at any angle and offset. Drop and current are within 4 % of the ideal for 0.25 to 1 mm tracks at 0°, 30° and 45° and cells from 0.1 to 0.6 mm. A filled band was still 4 % high at 45° when 8 cells wide, so wider tracks keep the filled band.
+- **Track current:** only the density along the track counts.
+- **Results:** drops fall where thin diagonal tracks carry a rail, by up to 44 % on the public boards checked (PHY_1V0 on one board, 399 to 225 mV per amp). On the 4-layer reference board −6V goes from 17.2 to 14.0 mV per amp, and its one 0.38 mm track warning, at 1.44 A per amp, is gone. Narrow-track warnings appear or go where the current was misread.
+
+## [0.1.144] - 2026-12-20
+
+A run over 82 routed public boards found two faults in reading EasyEDA files:
+
+- **Parts on the bottom side** were mirrored left to right instead of top to bottom before turning, so on about 45 of 99 boards their pads sat in each other's places and traces ended on pads of other nets. The solver then started and ended returns at the wrong pads. Only the command-line reader; the extension takes pad positions from the editor.
+- **Plane zones** stored with arc angles in tenths of a degree (1800 = 180°) were read as five turns per arc: one board's ground plane became 313 045 rings and the analysis froze in a single polygon operation that the time budget cannot interrupt. The unit now holds for the whole record, as it already did for a plane's stored copper, where it was decided arc by arc and a 22.5° corner beside a 180° one was read as 225°. The extension reads planes with the same code.
+
 ## [0.1.143] - 2026-12-20
 
 Since 0.1.139 a signal with a pull-up resistor could be taken for the driver's supply pin, and the net then lost up to 60 points for "No decap from U12 RAD_RTS to GND". The search for a supply pin behind a ferrite also went through resistors, so any pulled-up signal reached the rail.
